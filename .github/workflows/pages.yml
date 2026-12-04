@@ -2,11 +2,18 @@
 # Раз в час собирает ленты (тот же код, что и python run.py), достаёт полный текст
 # верхних статей и публикует сайт в ветку gh-pages → https://<логин>.github.io/<репозиторий>/
 # Запустить вручную: вкладка Actions → «Сайт на GitHub Pages» → Run workflow.
+#
+# GitHub не гарантирует запуски по расписанию: на бесплатных аккаунтах большая часть
+# срабатываний просто теряется (на практике выходило 2–3 сборки в сутки вместо 24).
+# Поэтому: (1) расписание стучится несколько раз в час, а лишние попытки отсекает проверка
+# свежести — сборка идёт, только если опубликованному выпуску больше 40 минут;
+# (2) надёжный вариант — внешний будильник (cron-job.org), который раз в час вызывает
+# workflow_dispatch: см. docs/hourly-updates.md.
 name: Сайт на GitHub Pages
 
 on:
   schedule:
-    - cron: "17 * * * *"      # каждый час (GitHub может запускать с задержкой)
+    - cron: "7,22,37,52 * * * *"   # несколько попыток в час — GitHub часть из них теряет
   workflow_dispatch:
   push:
     paths:
@@ -25,9 +32,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  # Дешёвая проверка (~5 с): не пересобирать, если свежий выпуск уже опубликован.
+  check:
     # Публикуем только из основной ветки: черновые ветки не перезаписывают сайт.
     if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.age.outputs.go }}
+    steps:
+      - id: age
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          built=$(gh api "repos/${GITHUB_REPOSITORY}/contents/data/meta.json?ref=gh-pages" \
+                    --jq '.content' 2>/dev/null | base64 -d 2>/dev/null | jq -r '.built_at // 0' 2>/dev/null || echo 0)
+          age=$(( $(date +%s) - ${built:-0} ))
+          echo "Последний выпуск: $(( age / 60 )) мин назад (запуск: $EVENT)"
+          if [ "$EVENT" = "schedule" ] && [ "$age" -lt 2400 ]; then
+            echo "Выпуск свежий — пропускаем"; echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
