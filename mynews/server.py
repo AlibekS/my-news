@@ -51,6 +51,13 @@ def topics():
     return {"topics": catalog(), "defaults": DEFAULT_TOPICS, "max": MAX_TOPICS, "regions": REGIONS}
 
 
+def _hidden(hide: str) -> set[str]:
+    try:
+        return {str(h) for h in json.loads(hide) if isinstance(h, str)}
+    except (ValueError, TypeError):
+        return set()
+
+
 @app.get("/api/news")
 def news(
     topics: str = Query(",".join(DEFAULT_TOPICS), description="ai,games,hardware,c-123"),
@@ -58,10 +65,7 @@ def news(
     region: str = Query("ru", description="ru / en / kz"),
     hide: str = Query("[]", description='JSON: скрытые источники, ["DTF", "iXBT"]'),
 ):
-    try:
-        hidden = {str(h) for h in json.loads(hide) if isinstance(h, str)}
-    except (ValueError, TypeError):
-        hidden = set()
+    hidden = _hidden(hide)
     try:
         custom_list = [c for c in json.loads(custom) if isinstance(c, dict)][:20]
     except ValueError:
@@ -78,9 +82,13 @@ def news(
     }
 
 
+# Кнопка «Обновить» не чаще раза в 2 минуты: иначе каждый клик — опрос ~115 лент.
+REFRESH_MIN_INTERVAL = 120
+
+
 @app.post("/api/refresh")
 async def refresh():
-    return await collector.refresh()
+    return await collector.refresh(min_interval=REFRESH_MIN_INTERVAL)
 
 
 @app.get("/api/sources")
@@ -126,11 +134,10 @@ async def weather():
 
 
 @app.get("/api/search")
-async def web_search(q: str = Query(..., min_length=1, max_length=200)):
+async def web_search(q: str = Query(..., min_length=1, max_length=200), hide: str = Query("[]")):
     """Поиск: совпадения в ленте + результаты из интернета (на русском)."""
-    data = await search.search(q)
-    for p in data["local"]:
-        p.pop("weight", None)
+    data = await search.search(q, _hidden(hide))
+    data["local"] = [{k: v for k, v in p.items() if k != "weight"} for p in data["local"]]
     return data
 
 

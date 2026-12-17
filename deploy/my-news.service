@@ -10,6 +10,8 @@ After=network-online.target
 [Service]
 WorkingDirectory=%h/my-news
 ExecStart=%h/my-news/.venv/bin/python run.py
+# Сервис работает в фоне — браузер при каждом (пере)запуске открывать не нужно.
+Environment=MYNEWS_OPEN_BROWSER=0
 Restart=on-failure
 RestartSec=10
 

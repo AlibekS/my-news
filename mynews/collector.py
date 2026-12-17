@@ -23,12 +23,12 @@ import logging
 import math
 import re
 import time
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import feedparser
 import httpx
 
-from . import config, db
+from . import config, db, net
 from .topics import FEED_SUBTOPIC, REGIONS, TOPICS, all_feeds
 
 log = logging.getLogger("mynews.collector")
@@ -152,7 +152,20 @@ def classify(title: str, summary: str = "", feed: dict | None = None) -> list[st
 # --------------------------------------------------------------------------- #
 # Утилиты
 # --------------------------------------------------------------------------- #
+# Служебные метки в ссылках (откуда пришёл читатель) — на сам материал не влияют.
+TRACKING_PARAMS = {
+    "from", "ref", "ref_src", "ref_url", "referrer", "source", "src", "rss", "feed", "share", "amp",
+    "fbclid", "gclid", "yclid", "ysclid", "dclid", "msclkid", "mc_cid", "mc_eid", "_openstat",
+    "at_medium", "at_campaign", "at_source", "cmpid", "ito", "ncid", "guccounter", "sr_share", "smid", "partner",
+}
+
+
 def canonical_url(url: str | None) -> str | None:
+    """Ключ материала: хост без www/m, путь без «/» в конце, значимые параметры по алфавиту.
+
+    Параметры нужны: youtube.com/watch?v=A и ?v=B, news.php?id=1 и ?id=2 — разные материалы.
+    Метки вроде utm_*, from=rss отбрасываются.
+    """
     if not url:
         return None
     try:
@@ -162,8 +175,9 @@ def canonical_url(url: str | None) -> str | None:
     host = p.netloc.lower().removeprefix("www.").removeprefix("m.")
     if not host:
         return None
-    query = p.query if "news.ycombinator.com" in host else ""
-    return urlunsplit(("", host, p.path.rstrip("/"), query, ""))[2:]
+    params = sorted((k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+                    if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS)
+    return urlunsplit(("", host, p.path.rstrip("/"), urlencode(params), ""))[2:]
 
 
 def detect_lang(text: str) -> str:
@@ -183,7 +197,16 @@ def strip_html(text: str) -> str:
     return re.sub(r"\s*\n\s*", "\n", text).strip()
 
 
-IMG_RX = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.I)
+# Значение атрибута в двойных или одинарных кавычках: апостроф внутри "…" не обрывает ссылку.
+_ATTR = r"""(?:"([^"]*)"|'([^']*)')"""
+IMG_RX = re.compile(r"<img\b[^>]*?\ssrc=" + _ATTR, re.I)
+
+
+def _attr(m: re.Match | None) -> str | None:
+    if not m:
+        return None
+    value = m.group(1) if m.group(1) is not None else m.group(2)
+    return html.unescape(value).strip() or None
 
 
 # --------------------------------------------------------------------------- #
@@ -215,9 +238,11 @@ def parse_feed(content: bytes, feed: dict) -> list[Item]:
                     image = enc["href"]
                     break
         if not image:
-            m = IMG_RX.search(raw)
-            if m and not m.group(1).startswith("data:"):
-                image = html.unescape(m.group(1))
+            src = _attr(IMG_RX.search(raw))
+            if src and not src.startswith("data:"):
+                image = src
+        if image:
+            image = urljoin(link, image)   # относительный путь «/uploads/1.jpg» — от сайта источника
         ext = canonical_url(link)
         if not ext:
             continue
@@ -274,7 +299,7 @@ def parse_hn(payload: dict) -> list[Item]:
 
 
 ALT_RX = re.compile(r"""<link[^>]+type=["']application/(?:rss|atom)\+xml["'][^>]*>""", re.I)
-HREF_RX = re.compile(r"""href=["']([^"']+)["']""", re.I)
+HREF_RX = re.compile(r"\shref=" + _ATTR, re.I)
 
 
 def discover_feed_url(page: str, base: str) -> str | None:
@@ -283,9 +308,9 @@ def discover_feed_url(page: str, base: str) -> str | None:
         tag = m.group(0)
         if "comments" in tag.lower():
             continue
-        href = HREF_RX.search(tag)
+        href = _attr(HREF_RX.search(tag))
         if href:
-            return urljoin(base, html.unescape(href.group(1)))
+            return urljoin(base, href)
     return None
 
 
@@ -295,14 +320,14 @@ def _looks_like_html(content: bytes) -> bool:
 
 
 async def _fetch_one(client: httpx.AsyncClient, url: str, feed: dict) -> tuple[list[Item], str]:
-    r = await client.get(url)
+    r = await net.get_limited(client, url, net.FEED_MAX_BYTES, truncate=False)
     r.raise_for_status()
     if _looks_like_html(r.content):
         found = discover_feed_url(r.text[:300_000], str(r.url))
         if not found:
             raise ValueError("на странице не найдена RSS-лента")
         url = found
-        r = await client.get(url)
+        r = await net.get_limited(client, url, net.FEED_MAX_BYTES, truncate=False)
         r.raise_for_status()
     items = await asyncio.to_thread(parse_feed, r.content, feed)
     if not items:
@@ -396,6 +421,9 @@ def is_duplicate(a: Item, b: Item, ta: set | None = None, tb: set | None = None)
 def winner_key(item: Item):
     return (
         item.get("lang") == "ru",
+        # Кто уже был главным в карточке, тем и остаётся: иначе при новом прогоне у
+        # новости сменится id, пропадёт кэш текста и метка «прочитано».
+        bool(item.get("_prev_winner")),
         bool(item.get("summary")),
         item.get("weight", 0),
         item.get("comments_count", 0),
@@ -496,7 +524,8 @@ def hide_sources(pool: list[dict], hidden: set[str]) -> list[dict]:
             continue
         alt = [a for a in (p.get("also") or []) if a.get("source") not in hidden]
         if alt:
-            p = dict(p, source=alt[0]["source"], source_url=alt[0]["url"], also=alt[1:])
+            # alt=True: текст и картинки в БД — от скрытого сайта, читать нужно по source_url.
+            p = dict(p, source=alt[0]["source"], source_url=alt[0]["url"], also=alt[1:], alt=True)
             out.append(p)
     return out
 
@@ -530,10 +559,19 @@ def build_sections(pool: list[dict], topic_ids: list[str], custom: list[dict], r
     news_cutoff = now - config.WINDOW_HOURS * 3600
     for p in ranked:
         fresh = p["created_at"] >= news_cutoff
-        text = p["title"] + " " + (p.get("summary") or "")[:500]
-        target = next((tid for tid, pats in custom_pats.items() if pats and count_hits(pats, text) > 0), None)
-        if target is None:
-            target = next((t for t in p["topics"] if t in buckets and t in TOPICS), None)
+        if fresh:
+            text = p["title"] + " " + (p.get("summary") or "")[:500]
+            target = next((tid for tid, pats in custom_pats.items() if pats and count_hits(pats, text) > 0), None)
+            if target is None:
+                target = next((t for t in p["topics"] if t in buckets and t in TOPICS), None)
+        elif is_longread(p):
+            # Старше окна новостей живут только статьи «Чтива» — и только в темах с подтемами.
+            # Ищем такую тему среди всех тем статьи, а не только первую: иначе лонгрид про ИИ
+            # пропадёт и из «ИИ» (устарел), и из «Саморазвития» (не дошёл).
+            target = next((t for t in p["topics"] if t in buckets and t in SUB_MATCHERS and t not in custom_pats
+                           and p["created_at"] >= now - window_hours(p) * 3600), None)
+        else:
+            continue
         if target is None:
             continue
         if target in SUB_MATCHERS and target not in custom_pats:
@@ -567,16 +605,18 @@ def build_sections(pool: list[dict], topic_ids: list[str], custom: list[dict], r
 # --------------------------------------------------------------------------- #
 # Превью-картинки
 # --------------------------------------------------------------------------- #
-OG_RX = re.compile(r"""<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)(?::src)?["'][^>]*>""", re.I)
-CONTENT_RX = re.compile(r"""content=["']([^"']+)["']""", re.I)
+OG_RX = re.compile(r"""<meta\b(?:[^>"']|"[^"]*"|'[^']*')+>""", re.I)
+OG_NAME_RX = re.compile(r"""\s(?:property|name)=["'](?:og:image|twitter:image)(?::src)?["']""", re.I)
+CONTENT_RX = re.compile(r"\scontent=" + _ATTR, re.I)
 
 
 def extract_og_image(page: str) -> str | None:
-    m = OG_RX.search(page)
-    if m:
-        c = CONTENT_RX.search(m.group(0))
-        if c:
-            return html.unescape(c.group(1))
+    for m in OG_RX.finditer(page):
+        tag = m.group(0)
+        if OG_NAME_RX.search(tag):
+            src = _attr(CONTENT_RX.search(tag))
+            if src:
+                return src
     return None
 
 
@@ -586,9 +626,11 @@ async def enrich_images(client: httpx.AsyncClient, items: list[Item]) -> None:
     async def one(item: Item):
         async with sem:
             try:
-                r = await client.get(item["source_url"], timeout=8)
+                # Для og:image хватает начала страницы — дальше не качаем.
+                r = await net.get_limited(client, item["source_url"], net.HEAD_MAX_BYTES, timeout=8)
                 ctype = r.headers.get("content-type", "")
-                item["image_url"] = (extract_og_image(r.text[:300_000]) if "html" in ctype else None) or ""
+                image = extract_og_image(r.text) if "html" in ctype else None
+                item["image_url"] = urljoin(str(r.url), image) if image else ""
             except Exception:  # noqa: BLE001
                 item["image_url"] = ""
 
@@ -621,6 +663,7 @@ def top_candidates(items: list[Item], per_topic: int) -> list[Item]:
 # Прогон
 # --------------------------------------------------------------------------- #
 _lock = asyncio.Lock()
+_last: dict = {"stats": None, "finished": 0.0}
 
 
 def make_client() -> httpx.AsyncClient:
@@ -638,6 +681,7 @@ def merge_pool(fresh: list[Item], existing: list[Item]) -> list[Item]:
         return item["created_at"] >= now - window_hours(item) * 3600
 
     by_id: dict[str, Item] = {}
+    prev_winners = {item["external_id"] for item in existing}   # в БД хранятся только победители склейки
     for item in existing:
         if alive(item):
             by_id[item["external_id"]] = item
@@ -648,9 +692,13 @@ def merge_pool(fresh: list[Item], existing: list[Item]) -> list[Item]:
                 item["image_url"] = prev["image_url"]
             by_id[item["external_id"]] = item
     # Дубли склеиваются внутри региона: в режиме KZ нужны свои, казахстанские источники.
+    for item in by_id.values():
+        item["_prev_winner"] = item["external_id"] in prev_winners
     out: list[Item] = []
     for region in REGIONS:
         out += deduplicate([i for i in by_id.values() if i["topics"] and i.get("region", "ru") == region])
+    for item in out:
+        item.pop("_prev_winner", None)
     return out
 
 
@@ -668,32 +716,49 @@ def load_status() -> dict:
         return {"checked_at": None, "feeds": []}
 
 
-async def refresh() -> dict:
-    """Полный цикл обновления. Безопасен для параллельного вызова."""
+async def refresh(min_interval: float = 0) -> dict:
+    """Полный цикл обновления.
+
+    Параллельные вызовы не запускают второй прогон: ждут текущий и получают его итог.
+    min_interval — не обновлять чаще (кнопка «Обновить» не должна долбить ~115 лент).
+    """
+    if _lock.locked():
+        async with _lock:
+            pass
+        return dict(_last["stats"] or {"ok": False}, joined=True)
+    if min_interval and _last["stats"] and _last["stats"].get("ok") and time.time() - _last["finished"] < min_interval:
+        return dict(_last["stats"], skipped=True)
     async with _lock:
-        started = time.time()
-        async with make_client() as client:
-            sem = asyncio.Semaphore(10)
-            jobs = [fetch_feed(client, f, sem) for f in all_feeds()]
-            if config.HN_ENABLED:
-                jobs.append(fetch_hn(client))
-            results = await asyncio.gather(*jobs)
-            fresh = [i for items, _ in results for i in items]
-            statuses = [s for _, s in results]
-            save_status(statuses)
-            ok = sum(1 for s in statuses if s["ok"])
-            if not fresh:
-                log.error("Ни одна лента не ответила — лента не изменена")
-                return {"ok": False, "sources_ok": 0, "sources_total": len(statuses)}
-            items = await asyncio.to_thread(merge_pool, fresh, db.all_items())
-            await enrich_images(client, top_candidates(items, config.PER_TOPIC_LIMIT + 3))
-        db.replace_pool(items)
-        stats = {
-            "ok": True, "items": len(items), "sources_ok": ok, "sources_total": len(statuses),
-            "seconds": round(time.time() - started, 1),
-        }
-        log.info("Лента обновлена: %s", stats)
+        stats = await _refresh()
+        _last.update(stats=stats, finished=time.time())
         return stats
+
+
+async def _refresh() -> dict:
+    started = time.time()
+    async with make_client() as client:
+        sem = asyncio.Semaphore(10)
+        jobs = [fetch_feed(client, f, sem) for f in all_feeds()]
+        if config.HN_ENABLED:
+            jobs.append(fetch_hn(client))
+        results = await asyncio.gather(*jobs)
+        fresh = [i for items, _ in results for i in items]
+        statuses = [s for _, s in results]
+        save_status(statuses)
+        ok = sum(1 for s in statuses if s["ok"])
+        if not fresh:
+            log.error("Ни одна лента не ответила — лента не изменена")
+            return {"ok": False, "sources_ok": 0, "sources_total": len(statuses)}
+        existing = await asyncio.to_thread(db.all_items)
+        items = await asyncio.to_thread(merge_pool, fresh, existing)
+        await enrich_images(client, top_candidates(items, config.PER_TOPIC_LIMIT + 3))
+    await asyncio.to_thread(db.replace_pool, items)
+    stats = {
+        "ok": True, "items": len(items), "sources_ok": ok, "sources_total": len(statuses),
+        "seconds": round(time.time() - started, 1),
+    }
+    log.info("Лента обновлена: %s", stats)
+    return stats
 
 
 def is_running() -> bool:

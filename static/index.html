@@ -102,7 +102,7 @@
   /* Ширина контента: до 1520px; на широких экранах оставляем место слева под закладки. */
   :root { --wrap: 1520px; }
   @media (min-width: 1320px) { :root { --wrap: min(1520px, calc(100vw - 170px)); } }
-  .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 20px; }
+  .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left)); }
 
   /* ---------------- Шапка ---------------- */
   .header {
@@ -204,8 +204,8 @@
     .pills.grid2 .pill { width: 100%; padding-right: 12px; gap: 7px; font-size: 14px; }
   }
   @media (max-width: 600px) {
-    .pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 8px 16px 26px; margin: -8px -16px -18px;
-      -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
+    .pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 8px 16px 26px; margin: -8px -16px -18px; }
+    .pills.fade-end { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
     .pills::-webkit-scrollbar { display: none; }
     .pill.add { order: -1; }
   }
@@ -230,7 +230,9 @@
   .pill.x-near .pill-x, .pill-x:focus-visible { opacity: 1; transform: none; }
   .pill-x:hover { background: #EF4444 !important; color: #fff !important; box-shadow: -10px 0 12px 2px var(--surface); }
   .pill.active .pill-x:hover { box-shadow: -10px 0 12px 2px var(--c); }
-  @media (hover: none) { .pill-x { opacity: .75; transform: scale(.85); } .pill { padding-right: 36px; } }
+  /* Тач-экран: крестик в полосе, которую листают пальцем, — это случайные удаления.
+     Убрать тему — через «+ Темы» (кнопка первой в полосе) или клавишей Delete. */
+  @media (hover: none) { .pill-x { display: none; } }
   .pill.leaving { animation: leave .22s ease forwards; }
   @keyframes leave { to { opacity: 0; transform: scale(.85); } }
   .pill.add { padding: 0 16px 0 12px; gap: 6px; justify-content: center; color: var(--accent-ink); border: 1.5px dashed color-mix(in srgb, var(--accent-ink) 45%, transparent); background: transparent; }
@@ -246,7 +248,7 @@
   .section-head .count { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 600; }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; grid-auto-flow: dense; }
   @media (max-width: 920px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; gap: 14px; } .wrap { padding: 0 16px; } }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; gap: 14px; } .wrap { padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); } }
 
   .card {
     display: flex; flex-direction: column; text-align: left; width: 100%; overflow: hidden;
@@ -281,11 +283,11 @@
   .chip-btn.icon { position: relative; }
 
   /* Статус: «отметить всё прочитанным» */
-  .status-link { color: var(--accent-ink); font-weight: 700; cursor: pointer; }
+  .status-link { color: var(--accent-ink); font-weight: 700; cursor: pointer; display: inline; text-align: left; }
   .status-link:hover { text-decoration: underline; }
 
   /* Всплывающее уведомление */
-  .toast { position: fixed; left: 50%; bottom: 24px; z-index: 60; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+  .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 60; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
     display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 18px; border-radius: 16px; max-width: calc(100vw - 32px);
     background: #0B2545; color: #fff; font-size: 14px; font-weight: 600; box-shadow: 0 16px 40px rgba(0,0,0,.3);
     transition: opacity .2s, transform .3s cubic-bezier(.3,.9,.3,1); }
@@ -412,7 +414,9 @@
     .rail a.on .tip { color: #fff; }
     .rail a.on::before { display: none; }
     .rail .tip { position: static; opacity: 1; transform: none; background: none; border: 0; box-shadow: none; padding: 0; font-size: 13px; color: var(--ink-2); }
-    .section { scroll-margin-top: 130px; }
+    .rail { padding: 7px max(16px, env(safe-area-inset-right)) 7px max(16px, env(safe-area-inset-left)); }
+    /* шапка 65 px + полоса закладок под ней: заголовок темы или подтемы не должен под неё уезжать */
+    .section, .subsec { scroll-margin-top: 140px; }
   }
 
   .empty { background: color-mix(in srgb, var(--card) 70%, transparent); border: 1.5px dashed var(--line); border-radius: 20px; padding: 26px; text-align: center; color: var(--ink-2); font-weight: 500; }
@@ -435,7 +439,7 @@
 
   /* ---------------- Кнопка «наверх» ---------------- */
   .to-top {
-    position: fixed; left: 22px; bottom: 22px; z-index: 40; width: 50px; height: 50px; border-radius: 50%;
+    position: fixed; left: max(22px, env(safe-area-inset-left)); bottom: calc(22px + env(safe-area-inset-bottom)); z-index: 40; width: 50px; height: 50px; border-radius: 50%;
     display: grid; place-items: center; color: #fff; background: var(--grad);
     box-shadow: 0 10px 26px rgba(37, 99, 235, .4);
     opacity: 0; transform: translateY(16px) scale(.85); pointer-events: none;
@@ -443,13 +447,18 @@
   }
   .to-top.show { opacity: 1; transform: none; pointer-events: auto; }
   .to-top:hover { box-shadow: 0 14px 32px rgba(37, 99, 235, .5); transform: translateY(-2px); }
-  @media (max-width: 600px) { .to-top { left: 16px; bottom: 16px; width: 46px; height: 46px; } }
+  @media (max-width: 600px) {
+    .to-top { left: max(16px, env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); width: 46px; height: 46px; }
+    /* уведомление — над кнопкой «Наверх», а не поверх неё */
+    .toast { bottom: calc(74px + env(safe-area-inset-bottom)); }
+  }
 
   /* ---------------- Модальные окна ---------------- */
-  .overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px 16px;
+  .overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+    padding: 24px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left));
     background: var(--overlay); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); opacity: 0; transition: opacity .2s ease; }
   .overlay.show { opacity: 1; }
-  .modal { position: relative; width: 100%; max-width: 680px; max-height: calc(100vh - 48px); overflow-y: auto; overscroll-behavior: contain;
+  .modal { position: relative; width: 100%; max-width: 680px; max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); overflow-y: auto; overscroll-behavior: contain;
     background: var(--card); border-radius: 26px; box-shadow: var(--modal-shadow); border: 1px solid var(--line);
     transform: translateY(14px) scale(.98); transition: transform .28s cubic-bezier(.2,.8,.2,1); }
   .overlay.show .modal { transform: none; }
@@ -589,7 +598,7 @@
   .reader-modal .r-hero.small .media { height: 120px; }
   @media (min-width: 1000px) {
     .overlay:has(.reader-modal) { padding: 20px; }
-    .modal.reader-modal { max-height: calc(100vh - 40px); }
+    .modal.reader-modal { max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); }
     .reader-modal .r-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 48px; padding: 30px 44px 40px; align-items: start; }
     .reader-modal .r-main { max-width: 780px; }
     .reader-modal .r-side { position: sticky; top: 24px; display: flex; flex-direction: column; gap: 4px; }
@@ -619,7 +628,8 @@
   @media (max-width: 720px) { .search-pill { flex: none; width: 38px; height: 38px; padding: 0; justify-content: center; margin: 0; } }
 
   .search-overlay { align-items: flex-start; padding-top: 11vh; }
-  .modal.search-modal { max-width: 760px; overflow: hidden; display: flex; flex-direction: column; max-height: 78vh; border-radius: 24px;
+  .modal.search-modal { max-width: 760px; overflow: hidden; display: flex; flex-direction: column; max-height: 78vh;
+    max-height: min(78dvh, calc(var(--vvh, 100dvh) - 11vh - 16px)); border-radius: 24px;
     background: color-mix(in srgb, var(--card) 92%, transparent); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
   .s-input { display: flex; align-items: center; gap: 14px; padding: 0 14px 0 20px; height: 66px; border-bottom: 1px solid var(--line); flex: none; }
   .s-ico { flex: none; color: #F97316; }
@@ -627,6 +637,7 @@
   .s-input input::placeholder { color: var(--muted); font-weight: 500; }
   .s-input input::-webkit-search-cancel-button { display: none; }
   .s-esc { flex: none; font: 700 11px/1 "Manrope", sans-serif; padding: 6px 8px; border-radius: 8px; background: var(--soft); color: var(--muted); border: 1px solid var(--line); }
+  .s-esc .x { display: none; }
   .s-spin { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--soft); border-top-color: #0EA5E9; animation: spin .8s linear infinite; }
   .s-body { overflow-y: auto; padding: 10px 10px 14px; overscroll-behavior: contain; }
   .s-body:empty { display: none; }
@@ -648,6 +659,69 @@
   .s-note { padding: 18px 14px; color: var(--ink-2); font-size: 14.5px; line-height: 1.55; }
   .s-note a { color: var(--accent-ink); font-weight: 700; }
   .s-skel { display: flex; gap: 14px; padding: 12px; }
+
+  /* ---------------- Телефон: первый экран ----------------
+     На iPhone в Safari видно ~660 px: приветствие и погода компактнее, чтобы первая
+     новость была видна без прокрутки. */
+  @media (max-width: 600px) {
+    .hero { padding-top: 12px; gap: 10px; }
+    .hero h1 { font-size: 24px; }
+    .hero p { margin-top: 6px; font-size: 13.5px; }
+    .weather { min-height: 0; padding: 12px 16px; border-radius: 20px; }
+    .weather::before { width: 160px; height: 160px; right: -60px; top: -80px; }
+    .w-row { align-items: center; }
+    .w-row > div:first-child { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 10px; }
+    .w-city { grid-column: 1 / -1; font-size: 13px; }
+    .w-time { font-size: 28px; margin-top: 0; }
+    .w-date { margin-top: 0; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .w-row > div:last-child { display: flex; align-items: center; gap: 8px; }
+    .w-icon { font-size: 34px; }
+    .w-temp { font-size: 24px; margin-top: 0; }
+    .w-bottom { margin-top: 8px; padding-top: 8px; font-size: 12px; gap: 4px 8px; }
+    .topics-bar { margin-top: 6px; }
+    .section { margin-top: 18px; }
+    .section-head { margin-bottom: 10px; }
+    .section.highlights .section-sub { display: none; }
+    /* первая карточка пониже — её заголовок виден без прокрутки */
+    .section.highlights .card:first-child .media { aspect-ratio: 2.2 / 1; }
+
+    /* Окно чтения — на всю ширину экрана: колонка текста не сжимается до 300 px */
+    #reader { padding: 8px max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left)); }
+    .modal.reader-modal { max-width: 100%; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); border-radius: 22px; }
+    .search-overlay { padding-top: calc(10px + env(safe-area-inset-top)); }
+    .modal.search-modal { max-height: calc(100vh - 20px); max-height: calc(var(--vvh, 100dvh) - 20px); }
+  }
+
+  /* ---------------- Тач-экраны: зоны нажатия не меньше 40–44 px ---------------- */
+  @media (pointer: coarse) {
+    /* iOS увеличивает страницу при фокусе на поле со шрифтом меньше 16 px */
+    .input { font-size: 16px; }
+    /* Кнопки шапки: видимый размер прежний (иначе не влезут в 390 px), зона нажатия — до соседей */
+    .header .chip-btn, .header .search-pill { position: relative; }
+    .header .chip-btn::after, .header .search-pill::after { content: ""; position: absolute; inset: -4px -3px; }
+    .chip-btn.icon .cnt { top: -6px; right: -2px; z-index: 1; pointer-events: none; }
+    .seg button { height: 34px; }
+    .seg button::after { content: ""; position: absolute; inset: -6px 0; }
+    .s-esc .k { display: none; }
+    .s-esc .x { display: inline; }
+    .s-esc { width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 15px; display: grid; place-items: center; }
+    .close { width: 42px; height: 42px; }
+    .save-btn { width: 40px; height: 40px; }
+    .s-row .rm { width: 44px; height: 44px; font-size: 20px; }
+    .sum-btn { height: 40px; }
+    .ghost-btn { height: 42px; }
+    .also a { height: 40px; }
+    .rail a { height: 40px; }
+    .my-chip { height: 40px; }
+    .my-chip .tg { height: 34px; }
+    .my-chip .rm { width: 34px; height: 34px; }
+    footer details summary { min-height: 44px; }
+    .src-list { gap: 2px 18px; }
+    .src-list li { align-items: center; min-height: 44px; }
+    .src-list .tg { min-height: 40px; padding: 0 10px; border-radius: 10px; background: var(--soft); }
+    .status-link { display: inline-block; padding: 8px 0; margin: -8px 0; }
+    .toast button { min-height: 40px; padding: 0 6px; }
+  }
 </style>
 </head>
 <body>
@@ -767,7 +841,7 @@
       <svg class="s-ico" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="sq" type="search" enterkeyhint="search" placeholder="Что почитать? Например: обзор iPhone 18 Pro" maxlength="200" aria-label="Поисковый запрос">
       <span class="s-spin hidden" id="sSpin"></span>
-      <button type="button" class="s-esc" data-close title="Закрыть">Esc</button>
+      <button type="button" class="s-esc" data-close title="Закрыть" aria-label="Закрыть"><span class="k">Esc</span><span class="x" aria-hidden="true">✕</span></button>
     </form>
     <div class="s-body" id="sBody"></div>
   </div>
@@ -867,15 +941,21 @@
     const ageD = Math.max(0, (now - p.created_at) / 86400);
     return hotness(p, now) - 3 * Math.exp(-ageD * 2) + 3 * Math.exp(-ageD / 4);
   }
-  // Порт collector.build_sections: каждая новость — в одной, самой подходящей теме.
-  function buildSections(pool, topicIds, customList, hiddenSet, limit, windowHours) {
-    const now = Date.now() / 1000;
-    let items = pool.map((p) => ({ ...p, also: [...(p.also || [])] }));
-    if (hiddenSet.size) items = items.flatMap((p) => {
+  // Порт collector.hide_sources: alt — карточка ведёт на другой сайт из «Также пишут»,
+  // текст статьи из базы (он от скрытого сайта) для неё не используется.
+  function applyHidden(pool, hiddenSet) {
+    const items = pool.map((p) => ({ ...p, also: [...(p.also || [])] }));
+    if (!hiddenSet.size) return items;
+    return items.flatMap((p) => {
       const alt = p.also.filter((a) => !hiddenSet.has(a.source));
       if (!hiddenSet.has(p.source)) return [{ ...p, also: alt }];
-      return alt.length ? [{ ...p, source: alt[0].source, source_url: alt[0].url, also: alt.slice(1) }] : [];
+      return alt.length ? [{ ...p, source: alt[0].source, source_url: alt[0].url, also: alt.slice(1), alt: true }] : [];
     });
+  }
+  // Порт collector.build_sections: каждая новость — в одной, самой подходящей теме.
+  function buildSections(pool, topicIds, customList, hiddenSet, limit, windowHours, readWindowHours) {
+    const now = Date.now() / 1000;
+    const items = applyHidden(pool, hiddenSet);
     for (const p of items) p.hot = Math.round(hotness(p, now) * 100) / 100;
     items.sort((a, b) => b.hot - a.hot);
     const byId = new Map(customList.map((c) => [String(c.id), c]));
@@ -884,12 +964,18 @@
     const perSub = new Map(), subLimit = Math.max(3, Math.ceil(limit * 2 / 3));
     const reads = new Map([...buckets.keys()].filter((t) => staticSubTopics.has(t)).map((t) => [t, []]));
     const newsCutoff = now - (windowHours || 36) * 3600;
+    const readCutoff = now - Math.max(windowHours || 36, readWindowHours || 336) * 3600;
     for (const p of items) {
       const fresh = p.created_at >= newsCutoff;
-      const text = p.title + " " + (p.summary || "").slice(0, 500);
       let target = null;
-      for (const [tid, rx] of pats) if (rx && rx.test(text)) { target = tid; break; }
-      if (target === null) target = (p.topics || []).find((t) => buckets.has(t) && staticTopics.has(t)) ?? null;
+      if (fresh) {
+        const text = p.title + " " + (p.summary || "").slice(0, 500);
+        for (const [tid, rx] of pats) if (rx && rx.test(text)) { target = tid; break; }
+        if (target === null) target = (p.topics || []).find((t) => buckets.has(t) && staticTopics.has(t)) ?? null;
+      } else if (p.kind === "read" && p.created_at >= readCutoff) {
+        // Старше окна новостей живёт только «Чтиво» — в любой включённой теме с подтемами.
+        target = (p.topics || []).find((t) => buckets.has(t) && staticSubTopics.has(t) && !pats.has(t)) ?? null;
+      }
       if (target === null) continue;
       if (staticSubTopics.has(target) && !pats.has(target)) {
         if (p.kind === "read") { reads.get(target).push(p); continue; }
@@ -915,12 +1001,13 @@
     return [...buckets].map(([topic, its]) => ({ topic, items: its }));
   }
   const SEARCH_STOP = new Set("the and for with from this that what about after into than more how why это как что для все уже или его был была были будет может также теперь".split(" "));
-  function searchLocal(q, pool) {
+  function searchLocal(q, pool, hiddenSet) {
+    // Обычные слова — по основе (5 букв), «rtx-5090» и «2026» — целиком (иначе найдётся и RTX 5060).
     const terms = [...new Set((q.toLowerCase().replace(/ё/g, "е").match(/[a-zа-я0-9]+(?:[.\-][a-zа-я0-9]+)*/g) || [])
-      .filter((t) => !SEARCH_STOP.has(t) && (t.length >= 3 || /^\d+$/.test(t))).map((t) => t.slice(0, 5)))];
+      .filter((t) => !SEARCH_STOP.has(t) && (t.length >= 3 || /^\d+$/.test(t))).map((t) => (/^[a-zа-я]+$/.test(t) ? t.slice(0, 5) : t)))];
     if (!terms.length) return [];
     const now = Date.now() / 1000, found = [];
-    for (const p of pool) {
+    for (const p of applyHidden(pool, hiddenSet || new Set())) {
       const text = (p.title + " " + (p.summary || "").slice(0, 600)).toLowerCase().replace(/ё/g, "е");
       const hits = terms.filter((t) => text.includes(t)).length;
       if (hits === terms.length || (terms.length >= 3 && hits >= terms.length - 1)) found.push([hits, hotness(p, now), p]);
@@ -958,7 +1045,7 @@
       const data = await regionData(params.get("region") || "ru");
       const topicIds = (params.get("topics") || "").split(",").filter(Boolean);
       const sections = buildSections(data.items, topicIds, parse(params.get("custom")),
-        new Set(parse(params.get("hide")).map(String)), data.per_topic || 9, data.window_hours);
+        new Set(parse(params.get("hide")).map(String)), data.per_topic || 9, data.window_hours, data.read_window_hours);
       return reply({ sections, updated_at: data.updated_at, refreshing: false });
     }
     if (path === "sources") return reply(await staticJson("sources.json"));
@@ -970,7 +1057,7 @@
     if (path === "search") {
       const q = params.get("q") || "";
       const pools = await Promise.all(Object.keys(REGION_LABEL).map((rg) => regionData(rg).then((d) => d.items, () => [])));
-      return reply({ query: q, local: searchLocal(q, pools.flat()), web: [], engine: null, errors: [] });
+      return reply({ query: q, local: searchLocal(q, pools.flat(), new Set(parse(params.get("hide")).map(String))), web: [], engine: null, errors: [] });
     }
     const m = path.match(/^article\/(\d+)$/);
     if (m) { try { return reply(await staticJson(`a/${m[1]}.json`)); } catch (_) { return reply(null, false); } }
@@ -1276,7 +1363,15 @@
     nav.classList.toggle("grid2", pills.length > 7);
     nav.style.setProperty("--cols", String(Math.ceil(pills.length / 2)));
     nav.replaceChildren(...pills);
+    updatePillsFade();
   }
+  // Телефон: полоса тем листается пальцем; затухание справа — только пока есть что листать.
+  function updatePillsFade() {
+    const n = $("pills");
+    n.classList.toggle("fade-end", n.scrollLeft + n.clientWidth < n.scrollWidth - 4);
+  }
+  $("pills").addEventListener("scroll", updatePillsFade, { passive: true });
+  window.addEventListener("resize", updatePillsFade);
 
   // ---------------- лента ----------------
   function skeleton() {
@@ -1347,7 +1442,7 @@
       const snap = { key: k, savedAt: Math.floor(Date.now() / 1000), topic: info.id || null,
         info: { name: info.name, emoji: info.emoji, color: info.color }, item: { ...item } };
       // Если новость открыта — сохраняем и её текст: он останется, даже когда новость уйдёт из ленты.
-      if (currentArticle && currentArticle.key === k && currentArticle.content) {
+      if (currentArticle && currentArticle.key === k && currentArticle.content && !currentArticle.partial) {
         snap.content = currentArticle.content.slice(0, 16000); snap.tldr = currentArticle.tldr;
       }
       saved.unshift(snap);
@@ -1388,7 +1483,10 @@
         rm);
       const open = () => { closeModal($("savedModal")); setTimeout(() => openReader(s.item, info), 120); };
       row.addEventListener("click", open);
-      row.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+      row.addEventListener("keydown", (e) => {
+        if (e.target !== row || (e.key !== "Enter" && e.key !== " ")) return;   // Enter на «×» — только удаление
+        e.preventDefault(); open();
+      });
       return row;
     }));
   }
@@ -1562,7 +1660,8 @@
   window.addEventListener("scroll", () => {
     if (performance.now() < spyLockUntil) return;
     if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) {
-      const last = [...document.querySelectorAll("#feed .section")].pop();
+      // У темы с подтемами закладки — по подтемам, поэтому берём последний блок с закладкой.
+      const last = [...document.querySelectorAll("#feed .section:not(.has-subs), #feed .subsec")].pop();
       if (last) setRailActive(last.id);
     }
   }, { passive: true });
@@ -1601,7 +1700,7 @@
     const fresh = items.filter(isNew).length;
     if (fresh) parts.push(` · ${fresh} ${plural(fresh, ["новая", "новые", "новых"])} с прошлого визита`);
     const unread = items.filter((it) => !isRead(it)).length;
-    if (unread && total) parts.push(" · ", el("span", { class: "status-link", role: "button", tabindex: "0", onclick: markAllRead }, "отметить всё прочитанным"));
+    if (unread && total) parts.push(" · ", el("button", { class: "status-link", type: "button", onclick: markAllRead }, "отметить всё прочитанным"));
     st.replaceChildren(...parts);
   }
 
@@ -1691,9 +1790,21 @@
 
   // ---------------- модальные окна ----------------
   let lastFocus = null;
+  // Окно прячется (display:none) через 200 мс после закрытия — таймер храним у самого окна,
+  // чтобы быстрое повторное открытие его отменило (иначе окно исчезнет, а прокрутка останется заблокированной).
+  function hideNow(ov) {
+    clearTimeout(ov._hideTimer);
+    if (ov.id === "reader") readerFromSearch = false;
+    ov.classList.remove("show"); ov.classList.add("hidden");
+    delete ov.dataset.id;
+  }
   function openModal(id) {
-    lastFocus = document.activeElement;
     const ov = $(id);
+    // Одно окно за раз: например, «Открыть» в уведомлении при открытом окне чтения.
+    const others = [...document.querySelectorAll(".overlay:not(.hidden)")].filter((o) => o !== ov);
+    if (!others.some((o) => o.classList.contains("show")) && !ov.classList.contains("show")) lastFocus = document.activeElement;
+    others.forEach(hideNow);
+    clearTimeout(ov._hideTimer);
     ov.classList.remove("hidden");
     document.body.classList.add("locked");
     ov.querySelector(".modal").scrollTop = 0;
@@ -1704,22 +1815,36 @@
   function closeModal(ov) {
     if (!ov || ov.classList.contains("hidden")) return;
     // Новость открыли из поиска — после закрытия возвращаемся к результатам.
+    clearTimeout(ov._hideTimer);
     if (ov.id === "reader" && readerFromSearch) {
       readerFromSearch = false;
       ov.classList.remove("show"); delete ov.dataset.id;
-      setTimeout(() => { ov.classList.add("hidden"); openSearch(true); }, 180);
+      ov._hideTimer = setTimeout(() => { ov.classList.add("hidden"); openSearch(true); }, 180);
       return;
     }
     ov.classList.remove("show");
     delete ov.dataset.id;
-    setTimeout(() => ov.classList.add("hidden"), 200);
+    ov._hideTimer = setTimeout(() => ov.classList.add("hidden"), 200);
     if (!document.querySelector(".overlay.show")) document.body.classList.remove("locked");
     if (lastFocus) lastFocus.focus({ preventScroll: true });
   }
   document.querySelectorAll(".overlay").forEach((ov) => {
     ov.addEventListener("click", (e) => { if (e.target === ov || e.target.closest("[data-close]")) closeModal(ov); });
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".overlay.show").forEach(closeModal); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { document.querySelectorAll(".overlay.show").forEach(closeModal); return; }
+    if (e.key !== "Tab") return;
+    // Фокус не уходит из открытого окна на карточки под затемнением.
+    const ov = document.querySelector(".overlay.show");
+    if (!ov) return;
+    const focusable = [...ov.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter((n) => n.getClientRects().length);
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1], cur = document.activeElement;
+    if (!ov.contains(cur)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    else if (e.shiftKey && cur === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
+  });
 
   // ---------------- режим чтения ----------------
   function setReaderHero(item, info) {
@@ -1756,9 +1881,10 @@
   }
   function renderReaderBody(data, item) {
     const box = $("rContent");
-    const tldr = (data && data.tldr) || [];
+    const partial = !!(data && data.partial);
+    const tldr = partial ? [] : (data && data.tldr) || [];
     const content = (data && data.content) || "";
-    currentArticle = { key: keyOf(item), tldr, content };
+    currentArticle = { key: keyOf(item), tldr, content, partial };
     const paras = content.split(/\n+/).map((p) => p.trim()).filter(Boolean)
       .filter((p) => !p.startsWith("![") || IMG_LINE.test(p));   // обрезанная разметка картинки — не показываем
 
@@ -1769,7 +1895,9 @@
       el("div", { class: "tldr-box" }, el("h3", {}, "Краткое содержание"), el("ul", { class: "tldr" }, ...tldr.map((t) => el("li", {}, t))))));
 
     let article;
-    if (paras.some((p) => !IMG_LINE.test(p))) article = el("div", { class: "article" }, ...paras.map(articleBlock));
+    if (paras.some((p) => !IMG_LINE.test(p))) article = el("div", { class: "article" }, ...paras.map(articleBlock),
+      // Сайт не отдал статью — показан только анонс из RSS; не выдаём его за полный текст.
+      partial ? el("p", { class: "note" }, "Это только анонс: сайт не отдал полный текст. Целиком — по кнопке «Читать оригинал».") : null);
     else article = el("div", { class: "article" },
       item.summary ? el("p", {}, item.summary.slice(0, 1200)) : null,
       el("p", { class: "note" }, "Полный текст получить не удалось — откройте оригинал."));
@@ -1806,10 +1934,20 @@
     openModal("reader");
     const ov = $("reader");
     ov.dataset.id = item.id;
+    // Сохранённая новость помнит свой текст: берём его, не спрашивая сервер, — после пересоздания
+    // базы этот id может принадлежать уже другой новости.
+    const snap = saved.find((x) => x.key === keyOf(item));
     try {
-      const url = item.external ? `/api/read?url=${encodeURIComponent(item.source_url)}` : `/api/article/${item.id}`;
-      const res = await api(url);
-      const data = res.ok ? await res.json() : null;
+      let data = null;
+      if (snap && snap.content) data = { tldr: snap.tldr || [], content: snap.content };
+      else {
+        // alt: источник карточки скрыт, она ведёт на другой сайт — текст в базе не от него.
+        const byUrl = item.external || item.alt;
+        const res = await api(byUrl ? `/api/read?url=${encodeURIComponent(item.source_url)}` : `/api/article/${item.id}`);
+        data = res.ok ? await res.json() : null;
+        // Номер новости из старой выдачи мог достаться другой (база пересоздана) — сверяем.
+        if (data && !byUrl && data.title != null && data.title !== item.title && data.source_url !== item.source_url) data = null;
+      }
       if (ov.dataset.id !== String(item.id)) return;
       if (data && item.external) {   // статья из интернета: уточняем источник и дату
         if (data.source) item.source = data.source;
@@ -1817,10 +1955,9 @@
         renderReaderMeta(item, info);
       }
       if (data && data.image_url && !item.image_url) { item.image_url = data.image_url; setReaderHero(item, info); }
-      // Сохранённая новость помнит свою выжимку, даже когда пропадёт из ленты.
-      const snap = saved.find((x) => x.key === keyOf(item));
-      if (data && data.content && snap && !snap.content) { snap.content = data.content.slice(0, 16000); snap.tldr = data.tldr; saveExtras(); }
-      if (!data && snap && (snap.content || snap.tldr)) renderReaderBody({ tldr: snap.tldr || [], content: snap.content || "" }, item);
+      // Сохранённая новость запоминает текст, даже когда пропадёт из ленты (анонс — не запоминаем).
+      if (data && data.content && !data.partial && snap && !snap.content) { snap.content = data.content.slice(0, 16000); snap.tldr = data.tldr; saveExtras(); }
+      if (!data && snap && snap.tldr && snap.tldr.length) renderReaderBody({ tldr: snap.tldr, content: "" }, item);
       else renderReaderBody(data, item);
     } catch (_) {
       if (ov.dataset.id === String(item.id)) renderReaderBody(null, item);
@@ -1934,7 +2071,7 @@
       el("div", { style: "flex:1" }, el("div", { class: "skeleton", style: "height:15px;width:80%" }), el("div", { class: "skeleton", style: "height:11px;width:30%;margin-top:8px" }),
         el("div", { class: "skeleton", style: "height:12px;width:95%;margin-top:8px" })))));
     try {
-      const res = await api("/api/search?q=" + encodeURIComponent(q));
+      const res = await api("/api/search?" + new URLSearchParams({ q, hide: JSON.stringify([...hiddenSources]) }));
       const data = res.ok ? await res.json() : { local: [], web: [], errors: ["error"] };
       if (seq !== searchSeq) return;
       lastSearch = { q, data };
@@ -2042,6 +2179,14 @@
     $("cName").value = ""; $("cKeys").value = "";
     save(); renderTopicsModal(); renderPills(); reload();
   });
+
+  // ---------------- телефон ----------------
+  // Высота видимой области (без экранной клавиатуры iOS) — для окна поиска.
+  if (window.visualViewport) {
+    const setVV = () => document.documentElement.style.setProperty("--vvh", `${Math.round(visualViewport.height)}px`);
+    visualViewport.addEventListener("resize", setVV); setVV();
+  }
+  if (matchMedia("(max-width: 600px)").matches) $("sq").placeholder = "Что почитать?";
 
   // ---------------- старт ----------------
   async function init() {

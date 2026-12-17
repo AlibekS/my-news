@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS articles (
     created_at      INTEGER NOT NULL,
     fetched_at      INTEGER NOT NULL,
     content         TEXT,                   -- кэш очищенного текста
-    tldr            TEXT                    -- кэш TL;DR (JSON)
+    tldr            TEXT,                   -- кэш TL;DR (JSON)
+    failed_at       INTEGER                 -- когда не удалось скачать текст (повтор — позже)
 );
 """
 
@@ -45,8 +46,11 @@ LIST_FIELDS = (
 def _connect() -> sqlite3.Connection:
     path = Path(config.DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
+    # WAL: чтение ленты не ждёт, пока фоновое обновление пишет в базу.
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     return conn
 
 
@@ -67,6 +71,8 @@ def init() -> None:
         if cols and "kind" not in cols:  # добавилось позже — не теряем собранное
             conn.execute("ALTER TABLE articles ADD COLUMN kind TEXT NOT NULL DEFAULT 'news'")
             cols.add("kind")
+        if cols and "failed_at" not in cols:
+            conn.execute("ALTER TABLE articles ADD COLUMN failed_at INTEGER")
         if cols and not set(FIELDS) <= cols:
             conn.execute("DROP TABLE articles")  # схема устарела — это лишь кэш, соберём заново
         conn.executescript(SCHEMA)
@@ -139,7 +145,13 @@ def replace_pool(items: list[dict]) -> None:
 def save_article(article_id: int, content: str, tldr: list[str], image_url: str | None) -> None:
     with connection() as conn:
         conn.execute(
-            "UPDATE articles SET content = ?, tldr = ?, "
+            "UPDATE articles SET content = ?, tldr = ?, failed_at = NULL, "
             "image_url = CASE WHEN COALESCE(image_url, '') = '' THEN ? ELSE image_url END WHERE id = ?",
             (content, json.dumps(tldr, ensure_ascii=False), image_url, article_id),
         )
+
+
+def mark_failed(article_id: int) -> None:
+    """Текст статьи скачать не удалось: запоминаем время, чтобы не долбить сайт каждый раз."""
+    with connection() as conn:
+        conn.execute("UPDATE articles SET failed_at = ? WHERE id = ?", (int(time.time()), article_id))
