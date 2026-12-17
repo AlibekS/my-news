@@ -65,6 +65,7 @@ def count_hits(patterns: list[re.Pattern], text: str) -> int:
 
 
 MATCHERS = {k: compile_matcher(t["keywords"], t.get("acronyms")) for k, t in TOPICS.items()}
+EXCLUDE = {k: compile_matcher(t["exclude"]) for k, t in TOPICS.items() if t.get("exclude")}
 SUB_MATCHERS = {k: {s["id"]: compile_matcher(s["keywords"], s.get("acronyms")) for s in t["subtopics"]}
                 for k, t in TOPICS.items() if t.get("subtopics")}
 
@@ -133,10 +134,12 @@ def classify(title: str, summary: str = "", feed: dict | None = None) -> list[st
     lead = (summary or "")[:400]
     scores: dict[str, float] = {}
     for key, pats in MATCHERS.items():
+        if key in EXCLUDE and count_hits(EXCLUDE[key], title):
+            continue
         th, lh = count_hits(pats, title), count_hits(pats, lead)
         if th >= 1 or lh >= 2:
             scores[key] = 2 * th + 0.5 * lh
-    if feed and feed.get("topic"):
+    if feed and feed.get("topic") and not (feed["topic"] in EXCLUDE and count_hits(EXCLUDE[feed["topic"]], title)):
         t, mode = feed["topic"], feed.get("mode", "bound")
         if mode == "bound":
             scores[t] = scores.get(t, 0) + 1.5

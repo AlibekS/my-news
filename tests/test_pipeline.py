@@ -407,8 +407,17 @@ def test_selfdev_subtopics(title, sub):
 
 def test_selfdev_no_false_positives():
     for title in ("Агентство сообщило о росте цен", "Туристы заблудились в джунглях",
-                  "Грут вернётся в новых «Стражах галактики»", "На линии метро открыли новые станции"):
+                  "Грут вернётся в новых «Стражах галактики»", "На линии метро открыли новые станции",
+                  "Anker представила наушники, робот-пылесос и зарядку",
+                  "Глава Nvidia Дженсен Хуанг рассказал о личной жизни",
+                  "Google ограничила поиск без учётной записи"):
         assert "selfdev" not in collector.classify(title), title
+
+
+def test_selfdev_exclude_beats_bound_feed():
+    feed = {"topic": "selfdev", "mode": "bound"}
+    assert collector.classify("Обзор робота-пылесоса Roborock", feed=feed) == []
+    assert collector.classify("Гуманоидный робот Atlas научился бегать", feed=feed)[0] == "selfdev"
 
 
 def test_selfdev_feed_default_subtopic():
