@@ -14,10 +14,8 @@ from __future__ import annotations
 import asyncio
 import calendar
 import html
-import ipaddress
 import logging
 import re
-import socket
 import time
 from collections import OrderedDict
 from urllib.parse import parse_qs, quote_plus, unquote, urlsplit
@@ -26,13 +24,11 @@ import feedparser
 import httpx
 import trafilatura
 
-from . import collector, config, db, reader
+from . import collector, db, net, reader
+from .net import BROWSER_UA, BadURL, check_url  # noqa: F401  (BadURL/check_url — для server и тестов)
 
 log = logging.getLogger("mynews.search")
 
-# Поисковики отдают нормальную выдачу обычному браузеру.
-BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
 
 
 class TTLCache:
@@ -133,13 +129,16 @@ async def search_bing(client: httpx.AsyncClient, q: str) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # Поиск по своей ленте
 # --------------------------------------------------------------------------- #
-def search_local(q: str, limit: int = 4) -> list[dict]:
-    terms = [t[:5] for t in collector.title_tokens(q)]
+def search_local(q: str, limit: int = 4, hidden: set[str] | None = None) -> list[dict]:
+    # title_tokens уже обрезает слова до основы; токены с цифрами («rtx-5090») — целиком,
+    # иначе «rtx-5» нашёл бы и RTX 5060, и RTX 5070.
+    terms = list(collector.title_tokens(q))
     if not terms:
         return []
-    since = int(time.time() - config.WINDOW_HOURS * 3600)
+    now = time.time()
+    pool = [p for p in db.pool(collector.pool_since()) if p["created_at"] >= now - collector.window_hours(p) * 3600]
     found = []
-    for p in db.pool(since):
+    for p in collector.hide_sources(pool, hidden or set()):
         text = (p["title"] + " " + (p.get("summary") or "")[:600]).lower().replace("ё", "е")
         hits = sum(1 for t in terms if t in text)
         if hits == len(terms) or (len(terms) >= 3 and hits >= len(terms) - 1):
@@ -161,13 +160,14 @@ def rank(results: list[dict]) -> list[dict]:
     return sorted(uniq, key=lambda r: r["lang"] != "ru")  # sorted() стабилен
 
 
-async def search(q: str) -> dict:
+async def search(q: str, hidden: set[str] | None = None) -> dict:
     q = q.strip()[:200]
     if not q:
         return {"query": q, "local": [], "web": [], "engine": None}
+    local = await asyncio.to_thread(search_local, q, 4, hidden)
     cached = _search_cache.get(q.lower())
     if cached:
-        return cached
+        return dict(cached, local=local)
     web, engines, errors = [], [], []
     async with httpx.AsyncClient(timeout=12, follow_redirects=True) as client:
         for name, fn in (("DuckDuckGo", search_ddg), ("Bing", search_bing)):
@@ -181,7 +181,6 @@ async def search(q: str) -> dict:
                 log.warning("Поиск %s: %s", name, e)
             if len(web) >= 8:
                 break
-    local = search_local(q)
     data = {"query": q, "local": local, "web": rank(web)[:15], "engine": " + ".join(engines) or None,
             "errors": errors if not web else []}
     if web:
@@ -192,26 +191,6 @@ async def search(q: str) -> dict:
 # --------------------------------------------------------------------------- #
 # Чтение любой статьи
 # --------------------------------------------------------------------------- #
-class BadURL(ValueError):
-    pass
-
-
-def check_url(url: str) -> str:
-    """Разрешаем только обычные публичные http(s)-адреса (не локальную сеть)."""
-    p = urlsplit(url.strip())
-    if p.scheme not in ("http", "https") or not p.hostname:
-        raise BadURL("Нужна ссылка вида https://…")
-    try:
-        infos = socket.getaddrinfo(p.hostname, None)
-    except socket.gaierror:
-        raise BadURL("Сайт не найден") from None
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            raise BadURL("Адреса локальной сети открывать нельзя")
-    return url.strip()
-
-
 def _extract_full(page: str, url: str) -> dict:
     text = reader.extract_text(page, url)
     meta = None
@@ -239,13 +218,14 @@ async def read_url(url: str) -> dict:
     cached = _read_cache.get(url)
     if cached:
         return cached
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True,
-                                 headers={"User-Agent": BROWSER_UA, "Accept-Language": "ru,en;q=0.7"}) as client:
-        r = await client.get(url)
+    # Редиректы проходим сами и проверяем каждый адрес; тело — не больше 5 МБ.
+    async with net.browser_client(15) as client:
+        r = await net.safe_get(client, url)
         r.raise_for_status()
         if "html" not in r.headers.get("content-type", "html"):
             raise BadURL("Это не веб-страница")
-        data = await asyncio.to_thread(_extract_full, r.text[:3_000_000], str(r.url))
+        page = r.text if r.charset_encoding else r.content
+        data = await asyncio.to_thread(_extract_full, page, str(r.url))
     content = reader.clean_content(data["content"], data["image_url"])
     title = data["title"] or host_of(url)
     result = {

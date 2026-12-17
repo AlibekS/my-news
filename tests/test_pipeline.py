@@ -518,3 +518,246 @@ def test_db_adds_kind_column_to_old_schema(tmp_path, monkeypatch):
     db.init()
     rows = db.pool(0)
     assert [(r["title"], r["kind"]) for r in rows] == [("T", "news")]
+
+
+# --------------------------------------------------------------------------- #
+# Исправления по аудиту
+# --------------------------------------------------------------------------- #
+def test_canonical_url_keeps_meaningful_query():
+    cu = collector.canonical_url
+    assert cu("https://www.youtube.com/watch?v=AAA") != cu("https://youtube.com/watch?v=BBB")
+    assert cu("https://site.kz/news.php?id=1") != cu("https://site.kz/news.php?id=2")
+    # служебные метки не делают из одной новости две
+    assert cu("https://a.ru/n/1/?utm_source=rss&from=rss") == cu("https://www.a.ru/n/1") == "a.ru/n/1"
+    assert cu("https://a.ru/p?b=2&a=1") == cu("https://a.ru/p?a=1&b=2")
+    assert cu("https://news.ycombinator.com/item?id=42") == "news.ycombinator.com/item?id=42"
+
+
+def test_feed_images_with_apostrophe_and_relative_paths():
+    xml = """<rss><channel>
+      <item><title>Обзор видеокарты</title><link>https://www.tomshardware.com/news/gpu-1</link>
+        <description><![CDATA[<p><img src="https://cdn.tomshardware.com/tom's-gpu.jpg"> текст</p>]]></description></item>
+      <item><title>Новость про нейросеть</title><link>https://site.kz/news/2</link>
+        <description><![CDATA[<img alt='x' src='/uploads/1.jpg'>]]></description></item>
+    </channel></rss>""".encode()
+    items = collector.parse_feed(xml, {"name": "T"})
+    assert items[0]["image_url"] == "https://cdn.tomshardware.com/tom's-gpu.jpg"
+    assert items[1]["image_url"] == "https://site.kz/uploads/1.jpg"
+    page = """<head><meta content="https://cdn.x.com/tom's.jpg" property="og:image"></head>"""
+    assert collector.extract_og_image(page) == "https://cdn.x.com/tom's.jpg"
+    assert collector.extract_og_image("<meta property='og:image' content='/i/1.png'>") == "/i/1.png"
+
+
+def test_clean_summary_keeps_symbols():
+    assert reader.clean_summary("Релиз C# 14 и F# 9: массив_данных > 100") == "Релиз C# 14 и F# 9: массив_данных > 100"
+    assert reader.clean_summary("## Заголовок\n> цитата **жирно** [ссылка](https://x.com/a) `код`") == \
+        "Заголовок\nцитата жирно ссылка код"
+
+
+def _article_db(tmp_path, monkeypatch, **kw):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "news.db")
+    db.init()
+    summary = kw.pop("summary", "Старые смартфоны становятся источником памяти для новых: производители всё "
+                                "активнее используют восстановленные чипы DRAM и NAND.")
+    db.replace_pool([item("https://3dnews.ru/1/", "Смартфоны получат бывшую память", topics=["hardware"],
+                          summary=summary, **kw)])
+    return db.pool(0)[0]["id"], summary
+
+
+def test_article_fetch_failure_is_not_cached(tmp_path, monkeypatch):
+    import asyncio
+    nid, summary = _article_db(tmp_path, monkeypatch)
+    calls = []
+
+    async def fail(url, timeout=12):
+        calls.append(url)
+        return None
+
+    monkeypatch.setattr(reader, "fetch_page", fail)
+    data = asyncio.run(reader.get_article(nid))
+    assert data["partial"] and data["content"].startswith("Старые смартфоны") and data["title"]
+    row = db.get(nid)
+    assert row["content"] is None and row["failed_at"]          # анонс не выдаётся за полный текст
+    asyncio.run(reader.get_article(nid))
+    assert len(calls) == 1                                       # сразу не долбим сайт повторно
+
+    # прошло время — статья скачивается заново и кэшируется полностью
+    with db.connection() as conn:
+        conn.execute("UPDATE articles SET failed_at = 1")
+    para = "В первой половине 2026 года некоторые производители смартфонов стали использовать память. " * 8
+    html = f"<html><body><article><h1>Т</h1><p>{summary}</p><p>{para}</p><p>{para}</p></article></body></html>"
+
+    async def ok(url, timeout=12):
+        return html, url
+
+    monkeypatch.setattr(reader, "fetch_page", ok)
+    data = asyncio.run(reader.get_article(nid))
+    assert not data["partial"] and "В первой половине 2026" in data["content"]
+    assert db.get(nid)["content"] == data["content"] and db.get(nid)["failed_at"] is None
+
+
+def test_legacy_teaser_cache_is_refetched(tmp_path, monkeypatch):
+    import asyncio
+    nid, summary = _article_db(tmp_path, monkeypatch)
+    db.save_article(nid, summary, [], None)          # так раньше кэшировался анонс при сбое
+    assert reader.is_teaser(db.get(nid)["content"], summary)
+    para = "Чипы извлекают из материнских плат бывших в употреблении смартфонов и продают. " * 10
+
+    async def ok(url, timeout=12):
+        return f"<html><body><article><p>{summary}</p><p>{para}</p></article></body></html>", url
+
+    monkeypatch.setattr(reader, "fetch_page", ok)
+    data = asyncio.run(reader.get_article(nid))
+    assert "Чипы извлекают" in data["content"] and not data["partial"]
+
+
+def test_extract_text_falls_back_to_recall_when_precision_loses_text(monkeypatch):
+    lead = "Лид статьи. " * 10
+    body = "Основной текст статьи с подробностями. " * 60
+
+    def fake(html, favor_precision=False, favor_recall=False, **kw):
+        return lead if favor_precision else lead + "\n" + body
+
+    monkeypatch.setattr(reader.trafilatura, "extract", fake)
+    assert "Основной текст" in reader.extract_text("<html></html>", "https://a.ru/1")
+
+
+def test_safe_get_checks_redirects_and_size(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from mynews import net
+
+    real = net.check_url
+    monkeypatch.setattr(net, "check_url", lambda u: u if "site.test" in u else real(u))
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/go-local":
+            return httpx.Response(302, headers={"location": "http://127.0.0.1:8000/api/news"})
+        if request.url.path == "/go-ok":
+            return httpx.Response(301, headers={"location": "/final"})
+        if request.url.path == "/huge":
+            return httpx.Response(200, content=b"x" * 50_000, headers={"content-type": "text/html"})
+        return httpx.Response(200, text="<html>ok</html>", headers={"content-type": "text/html"})
+
+    async def run(path, **kw):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=False) as c:
+            return await net.safe_get(c, "https://site.test" + path, **kw)
+
+    with pytest.raises(net.BadURL):
+        asyncio.run(run("/go-local"))
+    r = asyncio.run(run("/go-ok"))
+    assert r.status_code == 200 and str(r.url) == "https://site.test/final" and r.text == "<html>ok</html>"
+    assert len(asyncio.run(run("/huge", max_bytes=1000)).content) == 1000
+
+    async def feed():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await net.get_limited(c, "https://site.test/huge", 1000, truncate=False)
+
+    with pytest.raises(net.TooLarge):
+        asyncio.run(feed())
+
+
+def test_hidden_source_marks_alt():
+    a = dict(item("https://dtf.ru/1", "Новость про игры", topics=["games"], source="DTF",
+                  also=[{"source": "StopGame", "url": "https://stopgame.ru/1"}]), id=1)
+    got = collector.build_sections([a], ["games"], [], None, hidden_sources={"DTF"})[0]["items"][0]
+    assert got["alt"] is True and got["source_url"] == "https://stopgame.ru/1"
+    plain = collector.build_sections([dict(a)], ["games"], [], None)[0]["items"][0]
+    assert "alt" not in plain
+
+
+def test_old_read_goes_to_selfdev_even_if_first_topic_is_regular():
+    read = dict(item("https://r.ru/1", "Большой разбор ускорителей для ИИ", topics=["ai", "selfdev"],
+                     age_h=5 * 24, kind="read"), id=1)
+    for topics in (["ai", "selfdev"], ["selfdev"]):
+        secs = {s["topic"]: [p["id"] for p in s["items"]] for s in
+                collector.build_sections([dict(read)], topics, [], "ru")}
+        assert secs["selfdev"] == [1], topics
+    assert collector.build_sections([dict(read)], ["ai"], [], "ru")[0]["items"] == []
+
+
+def test_static_article_ids_include_old_reads_for_selfdev():
+    from mynews import static_site
+    pool = [dict(item("https://r.ru/1", "Большой разбор ускорителей для ИИ", topics=["ai", "selfdev"],
+                      age_h=5 * 24, kind="read"), id=7)]
+    assert static_site.article_ids(pool) == [7]
+
+
+def test_dedup_winner_is_sticky():
+    a = item("https://a.ru/1", "Nvidia показала видеокарту RTX 5090 Super на выставке", topics=["hardware"],
+             source="A", weight=0.0)
+    b = item("https://b.ru/1", "Nvidia показала видеокарту RTX 5090 Super на выставке CES", topics=["hardware"],
+             source="B", weight=1.0)
+    first = collector.merge_pool([a], [])
+    assert [i["external_id"] for i in first] == ["a.ru/1"]
+    # Следующий прогон: появилась более «весомая» B, но карточка остаётся за A — id и кэш не теряются.
+    second = collector.merge_pool([dict(a), dict(b)], [dict(x) for x in first])
+    assert [i["external_id"] for i in second] == ["a.ru/1"] and second[0]["also"][0]["source"] == "B"
+    assert "_prev_winner" not in second[0]
+
+
+def test_search_local_window_models_and_hidden(tmp_path, monkeypatch):
+    from mynews import search
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "news.db")
+    db.init()
+    db.replace_pool([
+        item("https://a.ru/1", "Обзор RTX-5060 для игр", topics=["hardware"]),
+        item("https://a.ru/2", "Тест RTX-5090 в играх", topics=["hardware"], source="DTF",
+             also=[{"source": "iXBT", "url": "https://ixbt.ru/2"}]),
+        item("https://r.ru/1", "Разбор чиплетов и упаковки", topics=["selfdev"], age_h=5 * 24, kind="read"),
+    ])
+    assert [p["title"] for p in search.search_local("rtx-5090")] == ["Тест RTX-5090 в играх"]
+    assert [p["title"] for p in search.search_local("чиплеты")] == ["Разбор чиплетов и упаковки"]
+    hidden = search.search_local("rtx-5090", hidden={"DTF"})
+    assert hidden[0]["source"] == "iXBT" and hidden[0]["alt"]
+    assert search.search_local("rtx-5090", hidden={"DTF", "iXBT"}) == []
+
+
+def test_refresh_coalesces_and_rate_limits(monkeypatch):
+    import asyncio
+    runs = []
+
+    async def fake():
+        runs.append(1)
+        await asyncio.sleep(0.05)
+        return {"ok": True, "items": len(runs)}
+
+    monkeypatch.setattr(collector, "_refresh", fake)
+    monkeypatch.setitem(collector._last, "stats", None)
+
+    async def main():
+        a, b = await asyncio.gather(collector.refresh(), collector.refresh(min_interval=60))
+        c = await collector.refresh(min_interval=60)
+        return a, b, c
+
+    a, b, c = asyncio.run(main())
+    assert len(runs) == 1 and b.get("joined") and c.get("skipped")
+
+
+def test_check_url_behind_proxy_without_dns(monkeypatch):
+    import socket
+
+    from mynews import net
+
+    def no_dns(*a, **k):
+        raise socket.gaierror("no dns")
+
+    monkeypatch.setattr(net.socket, "getaddrinfo", no_dns)
+    monkeypatch.setattr(net, "_uses_proxy", lambda url: True)
+    assert net.check_url("https://3dnews.ru/1152704") == "https://3dnews.ru/1152704"
+    monkeypatch.setattr(net, "_uses_proxy", lambda url: False)
+    with pytest.raises(net.BadURL):
+        net.check_url("https://3dnews.ru/1152704")
+    with pytest.raises(net.BadURL):     # IP в ссылке проверяется всегда
+        net.check_url("http://127.0.0.1:8000/")
+
+
+def test_same_link_from_two_feeds_keeps_longest_summary():
+    short = item("https://3dnews.ru/1152704", "Смартфоны получат бывшую память", topics=["hardware"],
+                 source="3DNews · Железо", summary="Лид.")
+    long = dict(short, source="3DNews", summary="Лид. Подробности в трёх абзацах. " * 10)
+    for order in ([long, short], [short, long]):
+        out = collector.merge_pool([dict(x) for x in order], [])
+        assert len(out) == 1 and out[0]["summary"] == long["summary"]

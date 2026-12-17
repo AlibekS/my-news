@@ -60,13 +60,22 @@ def region_pool(pool: list[dict], region: str) -> list[dict]:
 
 
 def article_ids(pool: list[dict], per_topic: int = ARTICLES_PER_TOPIC, limit: int = MAX_ARTICLES) -> list[int]:
-    """Какие статьи достать заранее: верх каждой темы в каждом регионе, по убыванию «горячести»."""
+    """Какие статьи достать заранее: верх каждой темы в каждом регионе, по убыванию «горячести».
+
+    Темы раскладывает браузер по выбору пользователя, и новость попадает в разные секции
+    в зависимости от того, какие темы включены. Поэтому, кроме раскладки «все темы сразу»,
+    берём верх каждой темы по отдельности: например, статья «Чтива» про ИИ старше 36 часов
+    при всех темах никуда не попадает (в «ИИ» она устарела), а при включённом только
+    «Саморазвитии» — видна в нём.
+    """
     picked: dict[int, float] = {}
     for region in REGIONS:
-        sections = collector.build_sections([dict(p) for p in pool], list(TOPICS), [], region, limit=per_topic)
-        for s in sections:
-            for rank, p in enumerate(s["items"]):
-                picked[p["id"]] = max(picked.get(p["id"], -1e9), p["hot"] - rank * 0.01)
+        layouts = [list(TOPICS)] + [[t] for t in TOPICS]
+        for topic_ids in layouts:
+            sections = collector.build_sections([dict(p) for p in pool], topic_ids, [], region, limit=per_topic)
+            for s in sections:
+                for rank, p in enumerate(s["items"]):
+                    picked[p["id"]] = max(picked.get(p["id"], -1e9), p["hot"] - rank * 0.01)
     return [i for i, _ in sorted(picked.items(), key=lambda x: -x[1])][:limit]
 
 
@@ -124,9 +133,10 @@ def write_site(out_dir: Path, pool: list[dict], articles: dict[int, dict], updat
 async def build(out_dir: Path, refresh: bool = True) -> dict:
     db.init()
     stats = await collector.refresh() if refresh else {"ok": None}
-    pool = db.pool(collector.pool_since())
-    ids = article_ids(pool)
+    ids = article_ids(db.pool(collector.pool_since()))
     articles = await fetch_articles(ids)
+    # Пул читаем после статей: обложки, найденные при их загрузке, должны попасть в карточки.
+    pool = db.pool(collector.pool_since())
     result = write_site(out_dir, pool, articles, db.last_fetched_at(), collector.load_status())
     log.info("Статический сайт: %s (обновление: %s)", result, stats)
     return {**result, "refresh": stats}

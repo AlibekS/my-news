@@ -6,15 +6,16 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import math
 import re
+import time
 from collections import Counter
 
+import httpx
 import trafilatura
 
-from . import collector, db
+from . import collector, db, net
 
 log = logging.getLogger("mynews.reader")
 
@@ -180,15 +181,21 @@ def summarize(text: str, title: str = "", n: int = 4) -> list[str]:
     return [sentences[i] for i in sorted(chosen)]
 
 
-def extract_text(html_text: str, url: str) -> str:
-    """Чистый текст статьи с картинками (строки «![подпись](url)»)."""
-    return trafilatura.extract(
-        html_text, url=url, include_comments=False, include_tables=False, include_images=True,
-        favor_precision=True,
-    ) or ""
+def extract_text(html_text, url: str) -> str:
+    """Чистый текст статьи с картинками (строки «![подпись](url)»).
+
+    Сначала «точный» режим trafilatura (меньше мусора). Но на части сайтов он теряет
+    абзацы и оставляет один лид — тогда берём «полный» режим, если он заметно длиннее.
+    """
+    opts = dict(url=url, include_comments=False, include_tables=False, include_images=True)
+    precise = trafilatura.extract(html_text, favor_precision=True, **opts) or ""
+    full = trafilatura.extract(html_text, favor_recall=True, **opts) or ""
+    if len(text_only(full)) > 1.3 * len(text_only(precise)) + 200:
+        return full
+    return precise
 
 
-def _extract(html_text: str, url: str) -> tuple[str, str | None]:
+def _extract(html_text, url: str) -> tuple[str, str | None]:
     text = extract_text(html_text, url)
     image = None
     try:
@@ -199,41 +206,93 @@ def _extract(html_text: str, url: str) -> tuple[str, str | None]:
     return text, image
 
 
-def _clean_reddit_markdown(text: str) -> str:
-    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", text)
-    text = re.sub(r"[*_#>`]{1,3}", "", text)
-    return re.sub(r"&amp;#x200B;|​", "", text).strip()
+def clean_summary(text: str) -> str:
+    """Анонс из RSS без markdown-разметки (Reddit и т. п.), но без порчи обычного текста.
+
+    Убираются только явные конструкции: [текст](ссылка), **жирный**, `код`, «# заголовок»
+    и «> цитата» в начале строки. «C# 14», «массив_данных», «> 100» остаются как есть.
+    """
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", text or "")
+    text = re.sub(r"\*\*|__(?=\S)|(?<=\S)__|~~|`+", "", text)
+    text = re.sub(r"(?m)^[ \t]{0,3}(?:#{1,6}[ \t]+|>+[ \t]?)", "", text)
+    return re.sub(r"&amp;#x200B;|\u200b", "", text).strip()
+
+
+def _norm(s: str | None) -> str:
+    return re.sub(r"[\W_]+", "", (s or "").lower())
+
+
+def is_teaser(content: str, summary: str | None) -> bool:
+    """Кэш содержит лишь RSS-анонс (так сохраняли раньше при сбое загрузки)."""
+    c, s = _norm(text_only(content)), _norm(summary)
+    return bool(c and s) and len(c) <= len(s) + 20 and s.startswith(c[:200])
+
+
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+RETRY_AFTER = 3 * 3600   # после неудачи не пытаемся скачать статью снова в течение 3 часов
+
+
+async def fetch_page(url: str, timeout: float = 12) -> tuple[str | bytes, str] | None:
+    """HTML статьи (с одной повторной попыткой при временном сбое) или None."""
+    async with net.browser_client(timeout) as client:
+        for attempt in range(2):
+            try:
+                r = await net.safe_get(client, url)
+            except (httpx.TimeoutException, httpx.TransportError):
+                if attempt:
+                    raise
+                await asyncio.sleep(1.5)
+                continue
+            if r.status_code in RETRY_STATUSES and not attempt:
+                await asyncio.sleep(1.5)
+                continue
+            break
+    if r.status_code >= 400 or "html" not in r.headers.get("content-type", "html"):
+        log.info("Статья %s: HTTP %s %s", url, r.status_code, r.headers.get("content-type", ""))
+        return None
+    # Без charset в заголовке кодировку (например, windows-1251) определит trafilatura.
+    return (r.text if r.charset_encoding else r.content), str(r.url)
+
+
+def _response(news_id: int, item: dict, content: str, image: str | None, partial: bool = False) -> dict:
+    return {"id": news_id, "title": item["title"], "source_url": item.get("source_url"), "tldr": summarize(text_only(content), item["title"]) if content else [],
+            "content": content, "image_url": item.get("image_url") or image, "partial": partial}
 
 
 async def get_article(news_id: int) -> dict | None:
-    item = db.get(news_id)
+    """Текст новости для окна чтения.
+
+    Полный текст кэшируется в БД. Если сайт не ответил, показываем анонс из RSS с
+    пометкой partial — но не кэшируем его: в следующий раз (не раньше RETRY_AFTER)
+    статья будет скачана заново.
+    """
+    item = await asyncio.to_thread(db.get, news_id)
     if not item:
         return None
-    if item.get("content"):
-        # Текст закэширован; краткое содержание пересчитываем (это быстро) —
-        # так улучшения алгоритма сразу видны и на старых новостях.
-        content = item["content"]
-        return {"id": news_id, "tldr": summarize(text_only(content), item["title"]), "content": content,
-                "image_url": item.get("image_url")}
+    if item.get("content") and not is_teaser(item["content"], item.get("summary")):
+        # Краткое содержание пересчитываем (это быстро) — улучшения алгоритма видны и на старых новостях.
+        return _response(news_id, item, item["content"], None)
 
     url = item.get("source_url") or ""
-    text, image = "", None
+    text, image, tried = "", None, False
     is_thread = url == item.get("discussion_url")
-    if url and not is_thread and not any(h in url for h in NON_ARTICLE_HOSTS):
+    recently_failed = (item.get("failed_at") or 0) > time.time() - RETRY_AFTER
+    if url and not is_thread and not any(h in url for h in NON_ARTICLE_HOSTS) and not recently_failed:
+        tried = True
         try:
-            async with collector.make_client() as client:
-                r = await client.get(url, timeout=12)
-                if r.status_code < 400 and "html" in r.headers.get("content-type", "html"):
-                    text, image = await asyncio.to_thread(_extract, r.text, url)
+            page = await fetch_page(url)
+            if page:
+                text, image = await asyncio.to_thread(_extract, page[0], page[1])
         except Exception as e:  # noqa: BLE001
             log.info("Не удалось загрузить %s: %s", url, e)
 
     hero = item.get("image_url") or image
     text = clean_content(text, hero)
-    if len(text_only(text)) < 200 and item.get("summary"):
-        text = _clean_reddit_markdown(item["summary"])[:MAX_CONTENT_CHARS]
-
-    tldr = summarize(text_only(text), item["title"]) if text else []
-    if text:
-        db.save_article(news_id, text, tldr, image)
-    return {"id": news_id, "tldr": tldr, "content": text, "image_url": item.get("image_url") or image}
+    summary = clean_summary(item.get("summary") or "")[:MAX_CONTENT_CHARS]
+    if len(text_only(text)) >= 200 and len(text_only(text)) >= 0.8 * len(summary):
+        await asyncio.to_thread(db.save_article, news_id, text, summarize(text_only(text), item["title"]), image)
+        return _response(news_id, item, text, image)
+    # Полный текст получить не удалось — анонс из RSS (для тредов Reddit/HN это и есть весь текст).
+    if tried:
+        await asyncio.to_thread(db.mark_failed, news_id)
+    return _response(news_id, item, summary, image, partial=tried or recently_failed)
