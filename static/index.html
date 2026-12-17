@@ -360,6 +360,19 @@
     .card.featured .title { font-size: 18px; }
   }
 
+  /* Подтемы (тема-«roadmap», например «Саморазвитие») */
+  .subsec { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); scroll-margin-top: 80px; }
+  .section-head + .subsec { margin-top: 0; padding-top: 4px; border-top: 0; }
+  .sub-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .sub-icon { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; background: color-mix(in srgb, var(--c) 14%, var(--card)); }
+  .sub-head h3 { min-width: 0; font-size: 16px; font-weight: 800; letter-spacing: -.01em; line-height: 1.3; }
+  .sub-num { color: var(--c); margin-right: 6px; }
+  .sub-head .count { margin-left: auto; flex: none; min-width: 26px; height: 24px; padding: 0 8px; border-radius: 9999px; display: grid; place-items: center;
+    font-size: 12px; font-weight: 700; color: var(--muted); background: var(--surface); }
+  .sub-head h3 small { display: block; margin-top: 1px; color: var(--muted); font-size: 12.5px; font-weight: 600; letter-spacing: 0; }
+  .badge.read { color: var(--ink-2); }
+  .sub-quiet { margin-top: 18px; color: var(--muted); font-size: 13px; font-weight: 600; }
+
   /* «Главное сейчас» */
   .section.highlights .section-icon { background: var(--grad); }
   .section-sub { color: var(--muted); font-size: 13px; font-weight: 600; margin: -8px 0 14px 50px; }
@@ -823,6 +836,7 @@
   let staticStamp = 0;            // ≠0 — только что нажали «Обновить»: в обход кэша
   let staticPools = {};
   let staticTopics = new Set();
+  let staticSubTopics = new Set();   // темы с подтемами (лимит — на каждую подтему)
   async function staticJson(path) {
     const t = staticStamp || Math.floor(Date.now() / 300000);   // кэш браузера — до 5 минут
     const res = await fetch(`data/${path}?t=${t}`);
@@ -848,8 +862,13 @@
       .map((w) => (w.endsWith("$") ? esc(w.slice(0, -1)) + `(?!${W})` : esc(w) + `${W}*`)).join("\\s+"));
     try { return new RegExp(parts.join("|"), "iu"); } catch (_) { return null; }
   }
+  // collector.read_rank: у статей свежесть затухает за дни, а не за часы.
+  function readRank(p, now) {
+    const ageD = Math.max(0, (now - p.created_at) / 86400);
+    return hotness(p, now) - 3 * Math.exp(-ageD * 2) + 3 * Math.exp(-ageD / 4);
+  }
   // Порт collector.build_sections: каждая новость — в одной, самой подходящей теме.
-  function buildSections(pool, topicIds, customList, hiddenSet, limit) {
+  function buildSections(pool, topicIds, customList, hiddenSet, limit, windowHours) {
     const now = Date.now() / 1000;
     let items = pool.map((p) => ({ ...p, also: [...(p.also || [])] }));
     if (hiddenSet.size) items = items.flatMap((p) => {
@@ -862,12 +881,36 @@
     const byId = new Map(customList.map((c) => [String(c.id), c]));
     const pats = new Map(topicIds.filter((t) => byId.has(t)).map((t) => [t, keywordMatcher(byId.get(t).keywords)]));
     const buckets = new Map(topicIds.filter((t) => staticTopics.has(t) || pats.has(t)).map((t) => [t, []]));
+    const perSub = new Map(), subLimit = Math.max(3, Math.ceil(limit * 2 / 3));
+    const reads = new Map([...buckets.keys()].filter((t) => staticSubTopics.has(t)).map((t) => [t, []]));
+    const newsCutoff = now - (windowHours || 36) * 3600;
     for (const p of items) {
+      const fresh = p.created_at >= newsCutoff;
       const text = p.title + " " + (p.summary || "").slice(0, 500);
       let target = null;
       for (const [tid, rx] of pats) if (rx && rx.test(text)) { target = tid; break; }
       if (target === null) target = (p.topics || []).find((t) => buckets.has(t) && staticTopics.has(t)) ?? null;
-      if (target !== null && buckets.get(target).length < limit) buckets.get(target).push(p);
+      if (target === null) continue;
+      if (staticSubTopics.has(target) && !pats.has(target)) {
+        if (p.kind === "read") { reads.get(target).push(p); continue; }
+        if (!fresh) continue;
+        const sub = (p.subs || {})[target] ?? null, key = target + ":" + sub, n = perSub.get(key) || 0;
+        if (n >= subLimit) continue;
+        perSub.set(key, n + 1);
+        buckets.get(target).push({ ...p, sub });
+      } else if (fresh && buckets.get(target).length < limit) buckets.get(target).push(p);
+    }
+    for (const [tid, cand] of reads) {
+      cand.sort((a, b) => readRank(b, now) - readRank(a, now));
+      const taken = new Map();
+      let total = 0;
+      for (const p of cand) {
+        if (total >= limit + 3) break;
+        const sub = (p.subs || {})[tid] ?? null;
+        if ((taken.get(sub) || 0) >= 3) continue;
+        taken.set(sub, (taken.get(sub) || 0) + 1); total++;
+        buckets.get(tid).push({ ...p, sub });
+      }
     }
     return [...buckets].map(([topic, its]) => ({ topic, items: its }));
   }
@@ -908,13 +951,14 @@
     if (path === "topics") {
       const t = await staticJson("topics.json");
       staticTopics = new Set(t.topics.map((x) => x.id));
+      staticSubTopics = new Set(t.topics.filter((x) => x.subtopics && x.subtopics.length).map((x) => x.id));
       return reply(t);
     }
     if (path === "news") {
       const data = await regionData(params.get("region") || "ru");
       const topicIds = (params.get("topics") || "").split(",").filter(Boolean);
       const sections = buildSections(data.items, topicIds, parse(params.get("custom")),
-        new Set(parse(params.get("hide")).map(String)), data.per_topic || 9);
+        new Set(parse(params.get("hide")).map(String)), data.per_topic || 9, data.window_hours);
       return reply({ sections, updated_at: data.updated_at, refreshing: false });
     }
     if (path === "sources") return reply(await staticJson("sources.json"));
@@ -983,6 +1027,9 @@
     const c = custom.find((x) => x.id === id);
     return c ? { id: c.id, name: c.name, emoji: c.emoji, color: c.color, custom: true } : null;
   }
+  function subInfo(info, item) {
+    return info && info.subtopics && item && item.sub ? info.subtopics.find((s) => s.id === item.sub) || null : null;
+  }
   function save() {
     store.set("topics", myTopics); store.set("hidden", [...hidden]); store.set("custom", custom);
     store.set("region", region); store.set("v", STATE_VERSION);
@@ -1043,6 +1090,7 @@
   function badges(item) {
     const out = [];
     const n = (item.also || []).length;
+    if (item.kind === "read") out.push(el("span", { class: "badge read" }, "📖 Статья"));
     if (n) out.push(el("span", { class: "badge hot" }, `🔥 ещё ${n} ${plural(n, ["источник", "источника", "источников"])}`));
     if (item.comments_count > 0) out.push(el("span", { class: "badge" }, `💬 ${item.comments_count.toLocaleString("ru-RU")}`));
     return out;
@@ -1243,7 +1291,8 @@
 
   function card(item, info, featured) {
     const m = media(item, info);
-    m.append(el("span", { class: "tag", style: `--c:${info.color}` }, el("i"), info.name));
+    const sub = subInfo(info, item);
+    m.append(el("span", { class: "tag", style: `--c:${info.color}` }, el("i"), sub ? sub.short : info.name));
     const b = badges(item);
     if (isNew(item)) b.unshift(el("span", { class: "badge new" }, "● Новое"));
     const save = el("button", { class: "save-btn" + (isSaved(item) ? " on" : ""), "aria-label": "Сохранить на потом", title: "Сохранить на потом" });
@@ -1369,6 +1418,37 @@
   }
   const isRich = (it) => it && it.image_url && (it.summary || "").length > 60;
 
+  // Сетка из первых SHOW_FIRST карточек + кнопка «Ещё N» / «Свернуть».
+  const NEWS_FORMS = ["новость", "новости", "новостей"];
+  function gridWithMore(items, info, key, anchorId, forms = NEWS_FORMS) {
+    const grid = el("div", { class: "grid" });
+    const open = expanded.has(key);
+    grid.append(...(open ? items : items.slice(0, SHOW_FIRST)).map((it) => card(it, info, false)));
+    const out = [grid];
+    const rest = items.length - SHOW_FIRST;
+    if (rest > 0) {
+      const btn = el("button", { class: "more-btn", style: `--c:${info.color}` });
+      const setLabel = (o) => btn.replaceChildren(el("i", {}, o ? "↑" : `+${rest}`),
+        o ? "Свернуть" : `Ещё ${rest} ${plural(rest, forms)}`);
+      setLabel(open);
+      btn.addEventListener("click", () => {
+        if (expanded.has(key)) {
+          expanded.delete(key);
+          [...grid.children].slice(SHOW_FIRST).forEach((c) => c.remove());
+          setLabel(false);
+          const top = document.getElementById(anchorId).getBoundingClientRect().top;
+          if (top < 0) scrollToY(window.scrollY + top - 90);
+        } else {
+          expanded.add(key);
+          grid.append(...items.slice(SHOW_FIRST).map((it) => { const c = card(it, info, false); c.classList.add("appear"); return c; }));
+          setLabel(true);
+        }
+      });
+      out.push(el("div", { class: "more-row" }, btn));
+    }
+    return out;
+  }
+
   function renderFeed(data) {
     const feed = $("feed");
     if (!visibleTopics().length) {
@@ -1414,42 +1494,57 @@
       const items = sec.items.filter((it) => !shown.has(it.id));
       const id = "sec-" + sec.topic;
       const n = sec.items.length;
-      railItems.push({ id, emoji: info.emoji, name: info.name, color: info.color });
+      const nReads = sec.items.filter((it) => it.kind === "read").length, nNews = n - nReads;
+      const countText = !n ? "" : !nReads || !info.subtopics ? `${n} ${plural(n, ["новость", "новости", "новостей"])}`
+        : [nNews ? `${nNews} ${plural(nNews, ["новость", "новости", "новостей"])}` : "",
+           `${nReads} ${plural(nReads, ["статья", "статьи", "статей"])}`].filter(Boolean).join(" · ");
       const head = el("div", { class: "section-head", style: `--c:${info.color}` },
         el("span", { class: "section-icon" }, info.emoji), el("h2", {}, info.name),
-        el("span", { class: "count" }, n ? `${n} ${plural(n, ["новость", "новости", "новостей"])}` : ""));
+        el("span", { class: "count" }, countText));
       let body;
+      const withSubs = n && items.length && info.subtopics && info.subtopics.length;
       if (!n) body = el("div", { class: "empty" }, emptyText(info));
       else if (!items.length) body = el("div", { class: "empty" }, "Главная новость темы — в блоке «Главное сейчас» выше.");
-      else {
-        const grid = el("div", { class: "grid" });
-        const open = expanded.has(sec.topic);
-        const first = open ? items : items.slice(0, SHOW_FIRST);
-        grid.append(...first.map((it) => card(it, info, false)));
-        body = [grid];
-        const rest = items.length - SHOW_FIRST;
-        if (rest > 0) {
-          const btn = el("button", { class: "more-btn", style: `--c:${info.color}` });
-          const setLabel = (o) => btn.replaceChildren(el("i", {}, o ? "↑" : `+${rest}`),
-            o ? "Свернуть" : `Ещё ${rest} ${plural(rest, ["новость", "новости", "новостей"])}`);
-          setLabel(open);
-          btn.addEventListener("click", () => {
-            if (expanded.has(sec.topic)) {
-              expanded.delete(sec.topic);
-              [...grid.children].slice(SHOW_FIRST).forEach((c) => c.remove());
-              setLabel(false);
-              const top = document.getElementById(id).getBoundingClientRect().top;
-              if (top < 0) scrollToY(window.scrollY + top - 90);
-            } else {
-              expanded.add(sec.topic);
-              grid.append(...items.slice(SHOW_FIRST).map((it) => { const c = card(it, info, false); c.classList.add("appear"); return c; }));
-              setLabel(true);
-            }
-          });
-          body.push(el("div", { class: "more-row" }, btn));
+      else if (withSubs) {
+        // Тема-«roadmap»: внутри — блоки по направлениям, у каждого свои «Ещё N».
+        body = [];
+        const quiet = [];
+        const news = sec.items.filter((it) => it.kind !== "read");
+        const reads = sec.items.filter((it) => it.kind === "read");
+        const groups = info.subtopics.map((st, i) => ({ st, i, all: news.filter((it) => it.sub === st.id) }));
+        const known = new Set(info.subtopics.map((st) => st.id));
+        const other = news.filter((it) => !known.has(it.sub));
+        if (other.length) groups.push({ st: { id: "other", name: "Разное по теме", short: "Разное", emoji: "📎" }, i: -1, all: other });
+        for (const { st, i, all } of groups) {
+          if (!all.length) { quiet.push(st); continue; }
+          const its = all.filter((it) => !shown.has(it.id));
+          const subId = `${id}-${st.id}`;
+          railItems.push({ id: subId, emoji: st.emoji, name: st.short, color: info.color });
+          body.push(el("div", { class: "subsec", id: subId, style: `--c:${info.color}` },
+            el("div", { class: "sub-head" },
+              el("span", { class: "sub-icon" }, st.emoji),
+              el("h3", {}, i >= 0 ? el("span", { class: "sub-num" }, `${i + 1}.`) : null, st.name),
+              el("span", { class: "count" }, String(all.length))),
+            ...(its.length ? gridWithMore(its, info, `${sec.topic}:${st.id}`, subId)
+              : [el("div", { class: "empty" }, "Главная новость направления — в блоке «Главное сейчас» выше.")])));
         }
-      }
-      blocks.push(el("section", { class: "section", id }, head, ...[].concat(body)));
+        if (quiet.length) body.push(el("p", { class: "sub-quiet" }, "Пока без новостей: ",
+          quiet.map((st) => st.short).join(" · ")));
+        // «Чтиво»: разборы и статьи за пару недель — чтобы копнуть глубже.
+        const readsLeft = reads.filter((it) => !shown.has(it.id));
+        if (readsLeft.length) {
+          const readId = `${id}-read`;
+          railItems.push({ id: readId, emoji: "📖", name: "Чтиво", color: info.color });
+          body.push(el("div", { class: "subsec reads", id: readId, style: `--c:${info.color}` },
+            el("div", { class: "sub-head" },
+              el("span", { class: "sub-icon" }, "📖"),
+              el("h3", {}, "Чтиво", el("small", {}, "разборы и статьи, чтобы копнуть глубже")),
+              el("span", { class: "count" }, String(reads.length))),
+            ...gridWithMore(readsLeft, info, `${sec.topic}:read`, readId, ["статья", "статьи", "статей"])));
+        }
+      } else body = gridWithMore(items, info, sec.topic, id);
+      if (!withSubs) railItems.push({ id, emoji: info.emoji, name: info.name, color: info.color });
+      blocks.push(el("section", { class: "section" + (withSubs ? " has-subs" : ""), id }, head, ...[].concat(body)));
     }
     feed.replaceChildren(...blocks);
     renderRail(railItems);
@@ -1493,7 +1588,7 @@
       if (performance.now() < spyLockUntil) return;
       for (const e of entries) if (e.isIntersecting) setRailActive(e.target.id);
     }, { rootMargin: "-35% 0px -60% 0px" });
-    document.querySelectorAll("#feed .section").forEach((sec) => spy.observe(sec));
+    document.querySelectorAll("#feed .section:not(.has-subs), #feed .subsec").forEach((sec) => spy.observe(sec));
   }
 
   function updateStatus(data) {

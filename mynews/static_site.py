@@ -29,7 +29,7 @@ log = logging.getLogger("mynews.static")
 STATIC_FLAG = "<script>window.VOLNA_STATIC = true;</script>"
 ITEM_FIELDS = (
     "id", "topics", "title", "summary", "image_url", "source_url", "discussion_url", "source",
-    "lang", "region", "comments_count", "score", "weight", "also", "created_at",
+    "lang", "region", "comments_count", "score", "weight", "also", "created_at", "kind",
 )
 SUMMARY_CHARS = 600          # в карточках и поиске больше не нужно
 ARTICLES_PER_TOPIC = config.PER_TOPIC_LIMIT + 6   # запас на скрытые источники и свои темы
@@ -44,6 +44,10 @@ def _dump(path: Path, data) -> None:
 def slim(item: dict) -> dict:
     out = {f: item.get(f) for f in ITEM_FIELDS}
     out["summary"] = (out["summary"] or "")[:SUMMARY_CHARS]
+    # Подтемы считает сервер: браузеру не нужно повторять ключевые слова.
+    subs = {t: collector.subtopic_of(item, t) for t in item.get("topics") or [] if t in collector.SUB_MATCHERS}
+    if subs:
+        out["subs"] = subs
     return out
 
 
@@ -108,6 +112,7 @@ def write_site(out_dir: Path, pool: list[dict], articles: dict[int, dict], updat
         counts[region] = len(items)
         _dump(data_dir / f"news-{region}.json",
               {"updated_at": updated_at, "window_hours": config.WINDOW_HOURS,
+               "read_window_hours": config.READ_WINDOW_HOURS,
                "per_topic": config.PER_TOPIC_LIMIT, "items": items})
     _dump(data_dir / "meta.json", {"updated_at": updated_at, "built_at": int(time.time()),
                                     "weather": weather, "counts": counts, "articles": len(articles)})
@@ -119,8 +124,7 @@ def write_site(out_dir: Path, pool: list[dict], articles: dict[int, dict], updat
 async def build(out_dir: Path, refresh: bool = True) -> dict:
     db.init()
     stats = await collector.refresh() if refresh else {"ok": None}
-    since = int(time.time() - config.WINDOW_HOURS * 3600)
-    pool = db.pool(since)
+    pool = db.pool(collector.pool_since())
     ids = article_ids(pool)
     articles = await fetch_articles(ids)
     result = write_site(out_dir, pool, articles, db.last_fetched_at(), collector.load_status())

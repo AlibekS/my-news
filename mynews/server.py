@@ -67,8 +67,7 @@ def news(
     except ValueError:
         custom_list = []
     topic_ids = [t for t in topics.split(",") if t][:30]
-    since = int(time.time() - config.WINDOW_HOURS * 3600)
-    sections = collector.build_sections(db.pool(since), topic_ids, custom_list, region, hidden_sources=hidden)
+    sections = collector.build_sections(db.pool(collector.pool_since()), topic_ids, custom_list, region, hidden_sources=hidden)
     for s in sections:
         for item in s["items"]:
             item.pop("weight", None)
