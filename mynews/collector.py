@@ -467,6 +467,10 @@ def deduplicate(items: list[Item]) -> list[Item]:
     return [g["winner"] for g in groups if g]
 
 
+def _site(url: str | None) -> str:
+    return (urlsplit(url or "").hostname or "").removeprefix("www.").removeprefix("m.")
+
+
 def _merge(winner: Item, other: Item) -> None:
     seen = {canonical_url(winner["source_url"])} | {canonical_url(a["url"]) for a in winner["also"]}
     for entry in [{"source": other["source"], "url": other["source_url"]}] + list(other.get("also") or []):
@@ -478,6 +482,11 @@ def _merge(winner: Item, other: Item) -> None:
     for field in ("image_url", "summary"):
         if not winner.get(field) and other.get(field):
             winner[field] = other[field]
+    # Тот же сайт в другой ленте (3DNews и «3DNews · Железо» дают разные ссылки на одну статью):
+    # берём более полный анонс — он же запасной текст, если сайт не отдаст статью целиком.
+    if (len(other.get("summary") or "") > len(winner.get("summary") or "")
+            and _site(other.get("source_url")) and _site(other.get("source_url")) == _site(winner.get("source_url"))):
+        winner["summary"] = other["summary"]
     if other.get("discussion_url") and other.get("comments_count", 0) >= winner.get("comments_count", 0):
         winner["discussion_url"] = other["discussion_url"]
         winner["comments_count"] = other["comments_count"]
