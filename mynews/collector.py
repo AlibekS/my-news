@@ -98,6 +98,30 @@ def sub_limit(limit: int) -> int:
     return max(3, math.ceil(limit * 2 / 3))
 
 
+def read_limit(limit: int) -> int:
+    """Сколько статей в блоке «Чтиво» темы с подтемами (и не больше 3 на одну подтему)."""
+    return limit + 3
+
+
+READ_PER_SUB = 3
+
+
+def is_longread(item: dict) -> bool:
+    return item.get("kind") == "read"
+
+
+def window_hours(item: dict) -> float:
+    """Сколько часов материал живёт в ленте: статьи для тем с подтемами — дольше новостей."""
+    if is_longread(item) and any(t in SUB_MATCHERS for t in item.get("topics") or []):
+        return max(config.WINDOW_HOURS, config.READ_WINDOW_HOURS)
+    return config.WINDOW_HOURS
+
+
+def pool_since() -> int:
+    """С какого момента брать пул из БД (самое длинное окно; лишнее отсекает build_sections)."""
+    return int(time.time() - max(config.WINDOW_HOURS, config.READ_WINDOW_HOURS) * 3600)
+
+
 def classify(title: str, summary: str = "", feed: dict | None = None) -> list[str]:
     """Темы новости, от самой подходящей к менее подходящей.
 
@@ -211,6 +235,7 @@ def parse_feed(content: bytes, feed: dict) -> list[Item]:
             "weight": float(feed.get("weight", 0)),
             "also": [],
             "created_at": int(min(created, time.time())),
+            "kind": feed.get("kind", "news"),
         })
     return items
 
@@ -240,6 +265,7 @@ def parse_hn(payload: dict) -> list[Item]:
             "weight": 0.0,
             "also": [],
             "created_at": int(hit.get("created_at_i") or time.time()),
+            "kind": "news",
         })
     return items
 
@@ -440,6 +466,13 @@ def hotness(item: dict, now: float | None = None) -> float:
     return fresh + coverage + engagement + (item.get("weight") or 0)
 
 
+def read_rank(item: dict, now: float | None = None) -> float:
+    """Рейтинг статьи в «Чтиве»: свежесть затухает за дни, а не за часы."""
+    now = now or time.time()
+    age_d = max(0.0, (now - item["created_at"]) / 86400)
+    return hotness(item, now) - 3.0 * math.exp(-age_d * 2) + 3.0 * math.exp(-age_d / 4)
+
+
 def custom_matcher(keywords: str) -> list[re.Pattern]:
     return compile_matcher([k for k in re.split(r"[,;\n]", keywords or "") if k.strip()])
 
@@ -490,7 +523,10 @@ def build_sections(pool: list[dict], topic_ids: list[str], custom: list[dict], r
     buckets: dict[str, list] = {tid: [] for tid in topic_ids if tid in TOPICS or tid in custom_pats}
 
     per_sub: dict[tuple[str, str | None], int] = {}
+    reads: dict[str, list] = {tid: [] for tid in buckets if tid in SUB_MATCHERS}
+    news_cutoff = now - config.WINDOW_HOURS * 3600
     for p in ranked:
+        fresh = p["created_at"] >= news_cutoff
         text = p["title"] + " " + (p.get("summary") or "")[:500]
         target = next((tid for tid, pats in custom_pats.items() if pats and count_hits(pats, text) > 0), None)
         if target is None:
@@ -498,14 +534,30 @@ def build_sections(pool: list[dict], topic_ids: list[str], custom: list[dict], r
         if target is None:
             continue
         if target in SUB_MATCHERS and target not in custom_pats:
+            if is_longread(p):          # статьи — в «Чтиво», отбор ниже
+                reads[target].append(p)
+                continue
+            if not fresh:
+                continue
             # Тема с подтемами: свой лимит на каждую подтему.
             sid = subtopic_of(p, target)
             if per_sub.get((target, sid), 0) >= sub_limit(limit):
                 continue
             per_sub[(target, sid)] = per_sub.get((target, sid), 0) + 1
             buckets[target].append(dict(p, sub=sid))
-        elif len(buckets[target]) < limit:
+        elif fresh and len(buckets[target]) < limit:
             buckets[target].append(p)
+    for tid, cand in reads.items():
+        cand.sort(key=lambda p: read_rank(p, now), reverse=True)
+        taken: dict[str | None, int] = {}
+        for p in cand:
+            if sum(taken.values()) >= read_limit(limit):
+                break
+            sid = subtopic_of(p, tid)
+            if taken.get(sid, 0) >= READ_PER_SUB:
+                continue
+            taken[sid] = taken.get(sid, 0) + 1
+            buckets[tid].append(dict(p, sub=sid))   # после новостей: первой в секции идёт новость
     return [{"topic": tid, "items": buckets[tid]} for tid in topic_ids if tid in buckets]
 
 
@@ -549,11 +601,14 @@ def top_candidates(items: list[Item], per_topic: int) -> list[Item]:
         in_region = [p for p in ranked if p.get("region") == region]
         for tid in TOPICS:
             in_topic = [p for p in in_region if tid in p["topics"]]
-            if tid in SUB_MATCHERS:   # у темы с подтемами — верх каждой подтемы
+            if tid in SUB_MATCHERS:   # у темы с подтемами — верх каждой подтемы и «Чтиво»
                 by_sub: dict = {}
                 for p in in_topic:
-                    by_sub.setdefault(subtopic_of(p, tid), []).append(p)
+                    if not is_longread(p):
+                        by_sub.setdefault(subtopic_of(p, tid), []).append(p)
+                reads = sorted((p for p in in_topic if is_longread(p)), key=lambda p: read_rank(p, now), reverse=True)
                 in_topic = [p for group in by_sub.values() for p in group[:sub_limit(per_topic)]]
+                in_topic += reads[:read_limit(per_topic)]
             for p in in_topic[:None if tid in SUB_MATCHERS else per_topic]:
                 picked[id(p)] = p
     return list(picked.values())
@@ -574,13 +629,17 @@ def make_client() -> httpx.AsyncClient:
 
 
 def merge_pool(fresh: list[Item], existing: list[Item]) -> list[Item]:
-    cutoff = time.time() - config.WINDOW_HOURS * 3600
+    now = time.time()
+
+    def alive(item: Item) -> bool:
+        return item["created_at"] >= now - window_hours(item) * 3600
+
     by_id: dict[str, Item] = {}
     for item in existing:
-        if item["created_at"] >= cutoff:
+        if alive(item):
             by_id[item["external_id"]] = item
     for item in fresh:
-        if item["created_at"] >= cutoff:
+        if alive(item):
             prev = by_id.get(item["external_id"])
             if prev and prev.get("image_url") is not None and not item.get("image_url"):
                 item["image_url"] = prev["image_url"]

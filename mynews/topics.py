@@ -18,6 +18,8 @@ feed(название, адрес или список адресов, mode=..., 
           "fallback" — тема по ключевым словам, а если ни одна не подошла — эта тема;
           "classify" — только по ключевым словам (для общих лент, GENERAL_FEEDS).
 
+  kind:   "news" — новости, "read" — статьи и разборы («чтиво»). По умолчанию ленты
+          статей Хабра (…/articles/…) — "read", остальные — "news".
   sub:    для тем с подтемами (например, «Саморазвитие») — подтема по умолчанию для
           новостей ленты, в которых не нашлось ключевых слов ни одной подтемы.
 
@@ -25,7 +27,8 @@ feed(название, адрес или список адресов, mode=..., 
 -------
 У темы может быть список "subtopics": тогда её ключевые слова — объединение ключевых
 слов подтем, а внутри секции новости разложены по подтемам (каждой — свой лимит,
-чтобы одно направление не вытесняло остальные).
+чтобы одно направление не вытесняло остальные), а статьи (kind="read") собраны в блок
+«Чтиво» и живут в ленте READ_WINDOW_HOURS (14 дней), а не сутки-полтора.
 
 Можно указать несколько адресов — используется первый, который ответил. Можно дать
 просто адрес главной страницы сайта: RSS-лента найдётся автоматически
@@ -34,9 +37,11 @@ feed(название, адрес или список адресов, mode=..., 
 
 
 def feed(name: str, urls, mode: str = "bound", region: str = "ru", weight: float = 0.0,
-         sub: str | None = None) -> dict:
-    out = {"name": name, "urls": [urls] if isinstance(urls, str) else list(urls),
-           "mode": mode, "region": region, "weight": weight}
+         sub: str | None = None, kind: str | None = None) -> dict:
+    urls = [urls] if isinstance(urls, str) else list(urls)
+    if kind is None:
+        kind = "read" if any("habr.com" in u and "/articles/" in u for u in urls) else "news"
+    out = {"name": name, "urls": urls, "mode": mode, "region": region, "weight": weight, "kind": kind}
     if sub:
         out["sub"] = sub
     return out
@@ -158,7 +163,7 @@ TOPICS: dict[str, dict] = {
             feed("Хабр · ML", "https://habr.com/ru/rss/hubs/machine_learning/articles/?fl=ru"),
             feed("The Verge · AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", region="en"),
             feed("MIT Tech Review · AI", "https://www.technologyreview.com/topic/artificial-intelligence/feed", region="en"),
-            feed("Hugging Face Blog", "https://huggingface.co/blog/feed.xml", region="en"),
+            feed("Hugging Face Blog", "https://huggingface.co/blog/feed.xml", region="en", kind="read"),
         ],
     },
     "games": {
@@ -379,20 +384,40 @@ TOPICS: dict[str, dict] = {
         "keywords": [k for s in SELFDEV_SUBTOPICS for k in s["keywords"]],
         "acronyms": [a for s in SELFDEV_SUBTOPICS for a in s["acronyms"]],
         "feeds": [
+            # Новости по направлениям
+            feed("DatacenterDynamics", ["https://www.datacenterdynamics.com/en/rss/",
+                                        "https://www.datacenterdynamics.com/"], region="en", sub="dc"),
+            feed("The Robot Report", "https://www.therobotreport.com/feed/", region="en", sub="robots"),
+            # Чтиво: разборы и статьи, чтобы копнуть глубже
             feed("Хабр · Электроника", "https://habr.com/ru/rss/hubs/electronics/articles/?fl=ru", sub="chips"),
             feed("Хабр · Робототехника", "https://habr.com/ru/rss/hubs/robot/articles/?fl=ru", sub="robots"),
             feed("Хабр · Криптография", "https://habr.com/ru/rss/hubs/crypto/articles/?fl=ru", sub="idsec"),
+            feed("Хабр · Сетевые технологии", "https://habr.com/ru/rss/hubs/network_technologies/articles/?fl=ru",
+                 mode="fallback", sub="net"),
             feed("SemiAnalysis", ["https://newsletter.semianalysis.com/feed", "https://semianalysis.com/feed/"],
-                 region="en", sub="chips"),
-            feed("The Next Platform", "https://www.nextplatform.com/feed/", region="en", sub="accel"),
-            feed("ServeTheHome", "https://www.servethehome.com/feed/", region="en", sub="dc"),
-            feed("DatacenterDynamics", ["https://www.datacenterdynamics.com/en/rss/",
-                                        "https://www.datacenterdynamics.com/"], region="en", sub="dc"),
-            feed("Simon Willison", "https://simonwillison.net/atom/everything/", region="en", sub="agents"),
-            feed("Latent Space", "https://www.latent.space/feed", region="en", sub="agents"),
-            feed("The Robot Report", "https://www.therobotreport.com/feed/", region="en", sub="robots"),
+                 region="en", sub="chips", kind="read"),
+            feed("Fabricated Knowledge", "https://www.fabricatedknowledge.com/feed", region="en", sub="chips", kind="read"),
+            feed("The Chip Letter", "https://thechipletter.substack.com/feed", region="en", sub="chips", kind="read"),
+            feed("Chips and Cheese", "https://chipsandcheese.com/feed/", region="en", sub="accel", kind="read"),
+            feed("The Next Platform", "https://www.nextplatform.com/feed/", region="en", sub="accel", kind="read"),
+            feed("Interconnects", "https://www.interconnects.ai/feed", region="en", sub="infer", kind="read"),
+            feed("ServeTheHome", "https://www.servethehome.com/feed/", region="en", sub="dc", kind="read"),
+            feed("Uptime Institute Journal", "https://journal.uptimeinstitute.com/feed/", region="en", sub="dc",
+                 kind="read"),
+            feed("Simon Willison", "https://simonwillison.net/atom/everything/", region="en", sub="agents", kind="read"),
+            feed("Latent Space", "https://www.latent.space/feed", region="en", sub="agents", kind="read"),
+            feed("The Pragmatic Engineer", "https://newsletter.pragmaticengineer.com/feed", region="en",
+                 mode="fallback", sub="agents", kind="read"),
+            feed("Martin Fowler", "https://martinfowler.com/feed.atom", region="en", mode="fallback", sub="agents",
+                 kind="read"),
+            feed("Cloudflare Blog", "https://blog.cloudflare.com/rss/", region="en", mode="classify", sub="idsec",
+                 kind="read"),
+            feed("Google Security Blog", "https://security.googleblog.com/feeds/posts/default", region="en",
+                 sub="idsec", kind="read"),
+            feed("Trail of Bits", "https://blog.trailofbits.com/feed/", region="en", mode="fallback", sub="idsec",
+                 kind="read"),
             feed("IEEE Spectrum · Robotics", "https://spectrum.ieee.org/feeds/topic/robotics.rss",
-                 region="en", sub="robots"),
+                 region="en", sub="robots", kind="read"),
         ],
     },
 }
@@ -402,7 +427,8 @@ GENERAL_FEEDS = [
     feed("3DNews", "https://3dnews.ru/news/rss/", mode="classify"),
     feed("iXBT", "https://www.ixbt.com/export/news.rss", mode="classify"),
     feed("Хабр · Новости", "https://habr.com/ru/rss/news/?fl=ru", mode="classify"),
-    feed("Хабр · Лучшее за сутки", "https://habr.com/ru/rss/articles/top/daily/?fl=ru", mode="classify", weight=1.5),
+    feed("Хабр · Лучшее за сутки", "https://habr.com/ru/rss/articles/top/daily/?fl=ru", mode="classify", weight=1.5,
+         kind="read"),
     feed("CNews", "https://www.cnews.ru/inc/rss/news.xml", mode="classify"),
     feed("РБК", "https://rssexport.rbc.ru/rbcnews/news/30/full.rss", mode="classify"),
     feed("Интерфакс", "https://www.interfax.ru/rss.asp", mode="classify"),

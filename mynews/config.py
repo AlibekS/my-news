@@ -37,6 +37,10 @@ REFRESH_INTERVAL_HOURS = float(_env("REFRESH_INTERVAL_HOURS", "3"))
 # Новости старше этого окна в выдачу не попадают (часы).
 WINDOW_HOURS = float(_env("WINDOW_HOURS", "36"))
 
+# «Чтиво» (статьи и разборы) в темах с подтемами, например «Саморазвитие», живёт дольше
+# новостей: еженедельный лонгрид не должен исчезать через полтора дня (часы, 14 дней).
+READ_WINDOW_HOURS = float(_env("READ_WINDOW_HOURS", "336"))
+
 # Сколько новостей показывать в каждой теме.
 PER_TOPIC_LIMIT = int(_env("PER_TOPIC_LIMIT", "9"))
 

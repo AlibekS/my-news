@@ -455,3 +455,57 @@ def test_selfdev_in_catalog_and_static_export(tmp_path):
     ru = json.loads((tmp_path / "s" / "data" / "news-ru.json").read_text(encoding="utf-8"))
     by_id = {i["id"]: i for i in ru["items"]}
     assert by_id[1]["subs"] == {"selfdev": "robots"} and "subs" not in by_id[2]
+
+
+def test_longreads_feed_kind():
+    from mynews.topics import feed
+    assert feed("Х", "https://habr.com/ru/rss/hubs/robot/articles/?fl=ru")["kind"] == "read"
+    assert feed("Х", "https://habr.com/ru/rss/news/?fl=ru")["kind"] == "news"
+    assert feed("S", "https://x.substack.com/feed", kind="read")["kind"] == "read"
+    xml = b"""<rss><channel><item><title>Robots</title><link>https://r.com/1</link></item></channel></rss>"""
+    assert collector.parse_feed(xml, {"name": "R", "kind": "read"})[0]["kind"] == "read"
+
+
+def test_selfdev_reads_block_and_long_window():
+    day = 24
+    pool = [
+        dict(item("https://n.ru/1", "Новый робот на складе", topics=["selfdev"], age_h=2), id=1),
+        dict(item("https://n.ru/2", "Старая новость про робота", topics=["selfdev"], age_h=3 * day), id=2),
+        dict(item("https://r.ru/1", "Как устроен HBM: большой разбор", topics=["selfdev", "hardware"],
+                  age_h=5 * day, kind="read"), id=10),
+        dict(item("https://r.ru/2", "Гуманоидные роботы изнутри", topics=["selfdev"], age_h=1, kind="read"), id=11),
+    ] + [dict(item(f"https://r.ru/c{i}", f"Разбор памяти DRAM номер {i}", topics=["selfdev"], age_h=i,
+                   kind="read"), id=20 + i) for i in range(5)]
+    got = collector.build_sections([dict(p) for p in pool], ["selfdev"], [], "ru", limit=9)[0]["items"]
+    ids = [p["id"] for p in got]
+    assert ids[0] == 1 and 2 not in ids                 # старые новости не показываем, первой — новость
+    reads = [p for p in got if p.get("kind") == "read"]
+    assert 10 not in ids    # пятидневный разбор уступил свежим по той же подтеме (лимит 3 на подтему)
+    assert sum(p["sub"] == "chips" for p in reads) == collector.READ_PER_SUB   # разнообразие по подтемам
+    assert 11 in ids
+    # В обычной теме пятидневная статья не появляется
+    hw = collector.build_sections([dict(p) for p in pool], ["hardware"], [], "ru")[0]["items"]
+    assert hw == []
+
+
+def test_merge_pool_keeps_selfdev_reads_longer():
+    old_read = item("https://r.ru/1", "Разбор чиплетов", topics=["selfdev"], age_h=7 * 24, kind="read")
+    old_ai_read = item("https://r.ru/2", "Статья про нейросети", topics=["ai"], age_h=7 * 24, kind="read")
+    old_news = item("https://n.ru/1", "Новость про чиплеты", topics=["selfdev"], age_h=7 * 24)
+    out = collector.merge_pool([], [old_read, old_ai_read, old_news])
+    assert [i["external_id"] for i in out] == ["r.ru/1"]
+    too_old = item("https://r.ru/3", "Разбор", topics=["selfdev"], age_h=config.READ_WINDOW_HOURS + 1, kind="read")
+    assert collector.merge_pool([], [too_old]) == []
+
+
+def test_db_adds_kind_column_to_old_schema(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "news.db")
+    db.init()
+    with sqlite3.connect(tmp_path / "news.db") as conn:   # имитируем базу до появления kind
+        conn.execute("ALTER TABLE articles DROP COLUMN kind")
+        conn.execute("INSERT INTO articles (external_id, topics, title, created_at, fetched_at) "
+                     "VALUES ('a.ru/1', ',ai,', 'T', ?, ?)", (NOW, NOW))
+    db.init()
+    rows = db.pool(0)
+    assert [(r["title"], r["kind"]) for r in rows] == [("T", "news")]

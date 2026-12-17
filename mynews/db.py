@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS articles (
     comments_count  INTEGER NOT NULL DEFAULT 0,
     score           INTEGER NOT NULL DEFAULT 0,
     weight          REAL NOT NULL DEFAULT 0,
+    kind            TEXT NOT NULL DEFAULT 'news', -- news / read (статья, «чтиво»)
     also            TEXT,                   -- JSON: [{"source":..., "url":...}] — кто ещё написал
     created_at      INTEGER NOT NULL,
     fetched_at      INTEGER NOT NULL,
@@ -33,11 +34,11 @@ CREATE TABLE IF NOT EXISTS articles (
 
 FIELDS = (
     "external_id", "topics", "title", "summary", "image_url", "source_url", "discussion_url",
-    "source", "lang", "region", "comments_count", "score", "weight", "also", "created_at",
+    "source", "lang", "region", "comments_count", "score", "weight", "also", "created_at", "kind",
 )
 LIST_FIELDS = (
     "id", "topics", "title", "summary", "image_url", "source_url", "discussion_url", "source",
-    "lang", "region", "comments_count", "score", "weight", "also", "created_at",
+    "lang", "region", "comments_count", "score", "weight", "also", "created_at", "kind",
 )
 
 
@@ -63,6 +64,9 @@ def init() -> None:
     with connection() as conn:
         conn.execute("DROP TABLE IF EXISTS news")  # таблица первой версии
         cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
+        if cols and "kind" not in cols:  # добавилось позже — не теряем собранное
+            conn.execute("ALTER TABLE articles ADD COLUMN kind TEXT NOT NULL DEFAULT 'news'")
+            cols.add("kind")
         if cols and not set(FIELDS) <= cols:
             conn.execute("DROP TABLE articles")  # схема устарела — это лишь кэш, соберём заново
         conn.executescript(SCHEMA)
@@ -116,6 +120,7 @@ def replace_pool(items: list[dict]) -> None:
             row = dict(it)
             row["topics"] = "," + ",".join(it.get("topics") or []) + ","
             row["also"] = json.dumps(it.get("also") or [], ensure_ascii=False)
+            row["kind"] = it.get("kind") or "news"
             values = [row.get(f) for f in FIELDS]
             conn.execute(
                 f"""INSERT INTO articles ({','.join(FIELDS)}, fetched_at)
