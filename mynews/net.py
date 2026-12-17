@@ -50,6 +50,14 @@ def _bad_ip(ip: str) -> bool:
             or addr.is_multicast or addr.is_unspecified)
 
 
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
 def check_url(url: str) -> str:
     """Разрешаем только обычные публичные http(s)-адреса (не локальную сеть)."""
     p = urlsplit(url.strip())
@@ -58,6 +66,10 @@ def check_url(url: str) -> str:
     try:
         infos = socket.getaddrinfo(p.hostname, None)
     except (socket.gaierror, UnicodeError):
+        # За прокси без своего DNS (корпоративная сеть, облако) имя резолвит прокси —
+        # локальная проверка невозможна; IP-адрес прямо в ссылке проверяется выше по коду.
+        if _uses_proxy(url) and not _is_ip(p.hostname):
+            return url.strip()
         raise BadURL("Сайт не найден") from None
     for info in infos:
         if _bad_ip(info[4][0]):

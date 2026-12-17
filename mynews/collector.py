@@ -690,6 +690,10 @@ def merge_pool(fresh: list[Item], existing: list[Item]) -> list[Item]:
             prev = by_id.get(item["external_id"])
             if prev and prev.get("image_url") is not None and not item.get("image_url"):
                 item["image_url"] = prev["image_url"]
+            # Та же ссылка из другой ленты того же сайта (3DNews и «3DNews · Железо»): анонсы
+            # бывают разной длины — оставляем самый полный, он же запасной текст для окна чтения.
+            if prev and len(prev.get("summary") or "") > len(item.get("summary") or ""):
+                item["summary"] = prev["summary"]
             by_id[item["external_id"]] = item
     # Дубли склеиваются внутри региона: в режиме KZ нужны свои, казахстанские источники.
     for item in by_id.values():

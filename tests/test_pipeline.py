@@ -734,3 +734,30 @@ def test_refresh_coalesces_and_rate_limits(monkeypatch):
 
     a, b, c = asyncio.run(main())
     assert len(runs) == 1 and b.get("joined") and c.get("skipped")
+
+
+def test_check_url_behind_proxy_without_dns(monkeypatch):
+    import socket
+
+    from mynews import net
+
+    def no_dns(*a, **k):
+        raise socket.gaierror("no dns")
+
+    monkeypatch.setattr(net.socket, "getaddrinfo", no_dns)
+    monkeypatch.setattr(net, "_uses_proxy", lambda url: True)
+    assert net.check_url("https://3dnews.ru/1152704") == "https://3dnews.ru/1152704"
+    monkeypatch.setattr(net, "_uses_proxy", lambda url: False)
+    with pytest.raises(net.BadURL):
+        net.check_url("https://3dnews.ru/1152704")
+    with pytest.raises(net.BadURL):     # IP в ссылке проверяется всегда
+        net.check_url("http://127.0.0.1:8000/")
+
+
+def test_same_link_from_two_feeds_keeps_longest_summary():
+    short = item("https://3dnews.ru/1152704", "Смартфоны получат бывшую память", topics=["hardware"],
+                 source="3DNews · Железо", summary="Лид.")
+    long = dict(short, source="3DNews", summary="Лид. Подробности в трёх абзацах. " * 10)
+    for order in ([long, short], [short, long]):
+        out = collector.merge_pool([dict(x) for x in order], [])
+        assert len(out) == 1 and out[0]["summary"] == long["summary"]
