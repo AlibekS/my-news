@@ -26,7 +26,7 @@ feed(название, адрес или список адресов, mode=..., 
 Подтемы
 -------
 У темы может быть список "subtopics": тогда её ключевые слова — объединение ключевых
-слов подтем, а внутри секции новости разложены по подтемам (каждой — свой лимит,
+слов подтем ("exclude" — слова, при которых заголовок в тему не попадает), а внутри секции новости разложены по подтемам (каждой — свой лимит,
 чтобы одно направление не вытесняло остальные), а статьи (kind="read") собраны в блок
 «Чтиво» и живут в ленте READ_WINDOW_HOURS (14 дней), а не сутки-полтора.
 
@@ -79,7 +79,7 @@ SELFDEV_SUBTOPICS = [
         "tpu$", "tpus$", "trillium", "ironwood", "trainium", "inferentia", "maia$", "mtia$",
         "cerebras", "groq$", "sambanova", "tenstorrent", "etched$", "graphcore", "cuda$", "rocm$",
         "asic$", "asics$", "custom silicon", "собственн чип", "собственн ии-чип", "кастомн чип",
-        "broadcom", "marvell", "дженсен хуанг", "jensen huang",
+        "broadcom", "marvell",
     ], ["TPU", "ASIC", "ASICs", "CUDA", "ROCm"]),
     subtopic("infer", "Экономика инференса и локальный ИИ", "Инференс и локальный ИИ", "💸", [
         "инференс", "inference", "стоимост токен", "цен токен", "цена токен", "price per token",
@@ -131,8 +131,9 @@ SELFDEV_SUBTOPICS = [
         "zero-trust", "нулев довери", "identity", "идентификац", "аутентификац", "authentication",
         "многофакторн", "двухфакторн", "passkey", "пасскей", "ключи доступа", "fido", "webauthn",
         "single sign-on", "okta", "entra id", "active directory", "privileged access",
-        "учётн запис", "учетн запис", "учётных данных", "учетных данных", "credential",
-        "биометри", "password", "парол",
+        "взлом учётн", "взлом учетн", "захват учётн", "захват учетн", "захват аккаунт",
+        "account takeover", "учётных данных", "учетных данных", "credential", "биометри",
+        "без паролей", "беспарольн", "passwordless", "password manager", "менеджер паролей",
     ], ["PQC", "MFA", "2FA", "SSO", "IAM", "PAM", "FIDO2", "ZTNA", "ЭЦП"]),
     subtopic("robots", "Physical AI и робототехника", "Physical AI и роботы", "🦾", [
         "робот", "robot", "гуманоид", "humanoid", "physical ai", "физическ ии", "физического ии",
@@ -381,19 +382,23 @@ TOPICS: dict[str, dict] = {
         "name": "Саморазвитие", "emoji": "🎯", "color": "#D946EF",
         "description": "Мой roadmap: чипы, ускорители, инференс, сети, ЦОД, ИИ-агенты, PQC, роботы",
         "subtopics": SELFDEV_SUBTOPICS,
+        # Заголовки с этими словами в тему не попадают (бытовые роботы и прочий шум).
+        "exclude": ["пылесос", "robot vacuum", "robovac", "робот-игрушк", "игрушечн", "toy robot",
+                    "мойщик окон", "газонокосил", "lawn mower"],
         "keywords": [k for s in SELFDEV_SUBTOPICS for k in s["keywords"]],
         "acronyms": [a for s in SELFDEV_SUBTOPICS for a in s["acronyms"]],
         "feeds": [
             # Новости по направлениям
+            # classify: из широких лент — только то, что совпало по ключевым словам
             feed("DatacenterDynamics", ["https://www.datacenterdynamics.com/en/rss/",
-                                        "https://www.datacenterdynamics.com/"], region="en", sub="dc"),
+                                        "https://www.datacenterdynamics.com/"], mode="classify", region="en", sub="dc"),
             feed("The Robot Report", "https://www.therobotreport.com/feed/", region="en", sub="robots"),
             # Чтиво: разборы и статьи, чтобы копнуть глубже
             feed("Хабр · Электроника", "https://habr.com/ru/rss/hubs/electronics/articles/?fl=ru", sub="chips"),
             feed("Хабр · Робототехника", "https://habr.com/ru/rss/hubs/robot/articles/?fl=ru", sub="robots"),
             feed("Хабр · Криптография", "https://habr.com/ru/rss/hubs/crypto/articles/?fl=ru", sub="idsec"),
             feed("Хабр · Сетевые технологии", "https://habr.com/ru/rss/hubs/network_technologies/articles/?fl=ru",
-                 mode="fallback", sub="net"),
+                 mode="classify", sub="net"),
             feed("SemiAnalysis", ["https://newsletter.semianalysis.com/feed", "https://semianalysis.com/feed/"],
                  region="en", sub="chips", kind="read"),
             feed("Fabricated Knowledge", "https://www.fabricatedknowledge.com/feed", region="en", sub="chips", kind="read"),
@@ -401,7 +406,8 @@ TOPICS: dict[str, dict] = {
             feed("Chips and Cheese", "https://chipsandcheese.com/feed/", region="en", sub="accel", kind="read"),
             feed("The Next Platform", "https://www.nextplatform.com/feed/", region="en", sub="accel", kind="read"),
             feed("Interconnects", "https://www.interconnects.ai/feed", region="en", sub="infer", kind="read"),
-            feed("ServeTheHome", "https://www.servethehome.com/feed/", region="en", sub="dc", kind="read"),
+            feed("ServeTheHome", "https://www.servethehome.com/feed/", mode="classify", region="en", sub="dc",
+                 kind="read"),
             feed("Uptime Institute Journal", "https://journal.uptimeinstitute.com/feed/", region="en", sub="dc",
                  kind="read"),
             feed("Simon Willison", "https://simonwillison.net/atom/everything/", region="en", sub="agents", kind="read"),
