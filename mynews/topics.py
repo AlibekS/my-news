@@ -18,18 +18,125 @@ feed(название, адрес или список адресов, mode=..., 
           "fallback" — тема по ключевым словам, а если ни одна не подошла — эта тема;
           "classify" — только по ключевым словам (для общих лент, GENERAL_FEEDS).
 
+  sub:    для тем с подтемами (например, «Саморазвитие») — подтема по умолчанию для
+          новостей ленты, в которых не нашлось ключевых слов ни одной подтемы.
+
+Подтемы
+-------
+У темы может быть список "subtopics": тогда её ключевые слова — объединение ключевых
+слов подтем, а внутри секции новости разложены по подтемам (каждой — свой лимит,
+чтобы одно направление не вытесняло остальные).
+
 Можно указать несколько адресов — используется первый, который ответил. Можно дать
 просто адрес главной страницы сайта: RSS-лента найдётся автоматически
 (по тегу <link rel="alternate" type="application/rss+xml">).
 """
 
 
-def feed(name: str, urls, mode: str = "bound", region: str = "ru", weight: float = 0.0) -> dict:
-    return {"name": name, "urls": [urls] if isinstance(urls, str) else list(urls),
-            "mode": mode, "region": region, "weight": weight}
+def feed(name: str, urls, mode: str = "bound", region: str = "ru", weight: float = 0.0,
+         sub: str | None = None) -> dict:
+    out = {"name": name, "urls": [urls] if isinstance(urls, str) else list(urls),
+           "mode": mode, "region": region, "weight": weight}
+    if sub:
+        out["sub"] = sub
+    return out
+
+
+def subtopic(sid: str, name: str, short: str, emoji: str, keywords: list[str],
+             acronyms: list[str] | None = None) -> dict:
+    return {"id": sid, "name": name, "short": short, "emoji": emoji,
+            "keywords": keywords, "acronyms": acronyms or []}
 
 
 REGIONS = {"ru": "RU", "en": "EN", "kz": "KZ"}
+
+# --------------------------------------------------------------------------- #
+# «Саморазвитие» — личный roadmap: одна тема из 8 направлений. Включается вместо
+# обычных тем, когда хочется сосредоточиться (пересекается с «ИИ» и «Железом»:
+# если включены обе, новость уходит туда, где совпадение сильнее).
+# --------------------------------------------------------------------------- #
+SELFDEV_SUBTOPICS = [
+    subtopic("chips", "Узкие горлышки полупроводников и памяти", "Чипы и память", "🧬", [
+        "полупроводник", "техпроцесс", "литограф", "фотолитограф", "asml", "euv$", "high-na",
+        "tsmc", "samsung foundry", "intel foundry", "rapidus", "smic", "foundry", "фаундри",
+        "кремниев пластин", "wafer", "чиплет", "chiplet", "advanced packaging", "cowos",
+        "корпусирован", "hbm", "hbm3", "hbm3e", "hbm4", "dram", "nand", "sk hynix", "hynix",
+        "micron$", "ymtc", "cxmt", "дефицит чип", "дефицит памят", "нехватк чип", "нехватк памят",
+        "цены на память", "memory shortage", "memory prices", "chip shortage", "chipmaker",
+        "semiconductor", "экспортн контрол", "export control", "chips act", "2-нм", "2 нм$",
+        "2nm", "3nm", "18a$", "14a$", "backside power", "gaa$",
+    ], ["HBM", "DRAM", "NAND", "EUV", "ASML", "TSMC", "SMIC", "CoWoS", "GAA"]),
+    subtopic("accel", "ИИ-ускорители: GPU vs кастомные ASIC", "GPU vs ASIC", "⚡", [
+        "ии-ускорител", "ускорител ии", "ускорител для ии", "ускорителей ии", "ai accelerator",
+        "ai chip", "ai chips", "ии-чип", "чип для ии", "чипы для ии", "чипов для ии",
+        "blackwell", "nvidia rubin", "rubin gpu", "rubin cpx", "h100", "h200", "h20$", "b200", "b300",
+        "gb200", "gb300", "nvl72", "amd instinct", "mi300", "mi325", "mi350", "mi355", "mi400", "mi450",
+        "tpu$", "tpus$", "trillium", "ironwood", "trainium", "inferentia", "maia$", "mtia$",
+        "cerebras", "groq$", "sambanova", "tenstorrent", "etched$", "graphcore", "cuda$", "rocm$",
+        "asic$", "asics$", "custom silicon", "собственн чип", "собственн ии-чип", "кастомн чип",
+        "broadcom", "marvell", "дженсен хуанг", "jensen huang",
+    ], ["TPU", "ASIC", "ASICs", "CUDA", "ROCm"]),
+    subtopic("infer", "Экономика инференса и локальный ИИ", "Инференс и локальный ИИ", "💸", [
+        "инференс", "inference", "стоимост токен", "цен токен", "цена токен", "price per token",
+        "per million tokens", "tokens per second", "токенов в секунду", "local llm", "local ai",
+        "локальн нейросет", "локальн модел", "локальн llm", "локальн ии",
+        "on-device", "on device ai", "ollama", "llama.cpp", "lm studio", "vllm", "sglang",
+        "tensorrt", "квантизац", "квантован модел", "quantiz", "gguf", "дистилляц", "distill",
+        "open-weight", "open weights", "открыт вес", "открытыми весами", "small language model",
+        "mixture of experts", "mixture-of-experts", "speculative decoding", "kv cache", "kv-кэш",
+        "ai pc", "copilot+ pc", "нейропроцессор", "стоимост ии", "cost of ai", "ai pricing",
+        "unit economics", "юнит-экономик",
+    ], ["NPU", "NPUs", "SLM", "SLMs", "MoE", "GGUF", "vLLM", "TCO"]),
+    subtopic("net", "Сети для ИИ-кластеров и оптика", "Сети и оптика", "🔗", [
+        "infiniband", "nvlink", "nvswitch", "ultra ethernet", "spectrum-x", "co-packaged",
+        "copackaged", "silicon photonic", "кремниев фотоник", "фотоник", "photonic",
+        "оптическ трансивер", "трансивер", "transceiver", "оптическ интерконнект",
+        "интерконнект", "interconnect", "800g", "1.6t", "1,6 тбит", "оптоволок", "оптическ волок",
+        "optical", "оптическ связ", "arista", "ciena", "lumentum", "coherent corp", "infinera",
+        "tomahawk", "jericho", "rdma", "roce$", "ualink", "cxl$", "scale-out", "scale-up",
+        "ai cluster", "ии-кластер", "кластер для ии", "кластеров для ии",
+    ], ["RDMA", "RoCE", "CPO", "UALink", "CXL", "NVLink"]),
+    subtopic("dc", "Охлаждение, стойки и энергетика ЦОД", "ЦОД: охлаждение и энергия", "🔌", [
+        "цод", "дата-центр", "датацентр", "центр обработки данных", "центров обработки данных",
+        "data center", "data centre", "datacenter", "hyperscal", "гиперскейл", "жидкостн охлажд",
+        "иммерсионн", "liquid cooling", "immersion cooling", "direct-to-chip", "охлаждени сервер",
+        "серверн стойк", "стоек$", "на стойку", "rack$", "racks$", "rack-scale", "гигаватт",
+        "gigawatt", "энергопотреблен ии", "энергопотреблен дата", "энергопотреблен цод",
+        "ai power demand", "малые модульн реактор", "малых модульных реактор", "small modular reactor",
+        "stargate", "colossus", "vertiv", "schneider electric",
+        "equinix", "digital realty", "coreweave", "nebius", "crusoe",
+    ], ["ЦОД", "ЦОДа", "ЦОДы", "ЦОДов", "PUE", "SMR", "SMRs", "HPC", "CDU"]),
+    subtopic("agents", "Инженерия ИИ-агентов и сдвиг ролей в разработке", "ИИ-агенты и разработка", "🧑‍💻", [
+        "ии-агент", "ai-агент", "ai agent", "ai agents", "агентн", "agentic", "мультиагент",
+        "multi-agent", "claude code", "codex$", "cursor$", "windsurf", "github copilot",
+        "copilot agent", "devin ai", "cognition ai", "replit", "vibe coding",
+        "вайб-кодинг", "вайбкодинг", "вайб кодинг", "model context protocol", "mcp$", "a2a$",
+        "langchain", "langgraph", "crewai", "autogen", "agent sdk", "agents sdk", "computer use",
+        "prompt engineer", "промпт-инженер", "промпт инженер", "context engineering",
+        "контекстн инженер", "ai coding", "coding agent", "coding assistant", "ии-ассистент для",
+        "ии для программист", "ии в разработк", "генерац код", "code generation", "swe-bench",
+        "джун$", "джуны$", "джунов$", "junior developer", "entry-level", "software engineers", "профессия программист",
+        "будущее программист", "рынок труда в it", "it-специалист",
+    ], ["MCP", "A2A", "SWE"]),
+    subtopic("idsec", "Постквантовая криптография, Zero Trust и защита идентификаций",
+             "PQC, Zero Trust, идентичность", "🔐", [
+        "постквантов", "post-quantum", "postquantum", "квантовоустойчив", "quantum-safe",
+        "quantum-resistant", "q-day", "harvest now", "ml-kem", "kyber", "dilithium", "ml-dsa",
+        "sphincs", "криптограф", "cryptograph", "шифрован", "encryption", "zero trust",
+        "zero-trust", "нулев довери", "identity", "идентификац", "аутентификац", "authentication",
+        "многофакторн", "двухфакторн", "passkey", "пасскей", "ключи доступа", "fido", "webauthn",
+        "single sign-on", "okta", "entra id", "active directory", "privileged access",
+        "учётн запис", "учетн запис", "учётных данных", "учетных данных", "credential",
+        "биометри", "password", "парол",
+    ], ["PQC", "MFA", "2FA", "SSO", "IAM", "PAM", "FIDO2", "ZTNA", "ЭЦП"]),
+    subtopic("robots", "Physical AI и робототехника", "Physical AI и роботы", "🦾", [
+        "робот", "robot", "гуманоид", "humanoid", "physical ai", "физическ ии", "физического ии",
+        "embodied", "воплощённ", "воплощенн", "tesla optimus", "optimus robot", "робот optimus", "figure ai", "boston dynamics", "unitree",
+        "agility robotics", "apptronik", "1x technologies", "nvidia isaac", "gr00t",
+        "world model", "world models", "модел мира", "vision-language-action", "манипулятор",
+        "экзоскелет", "автономн машин",
+    ], ["VLA"]),
+]
 
 TOPICS: dict[str, dict] = {
     # ---------------------------------------------------------- темы на главной
@@ -264,6 +371,30 @@ TOPICS: dict[str, dict] = {
             feed("Electrek", "https://electrek.co/feed/", region="en"),
         ],
     },
+    # Последней: при равном совпадении новость остаётся в обычной теме (ИИ, Железо…).
+    "selfdev": {
+        "name": "Саморазвитие", "emoji": "🎯", "color": "#D946EF",
+        "description": "Мой roadmap: чипы, ускорители, инференс, сети, ЦОД, ИИ-агенты, PQC, роботы",
+        "subtopics": SELFDEV_SUBTOPICS,
+        "keywords": [k for s in SELFDEV_SUBTOPICS for k in s["keywords"]],
+        "acronyms": [a for s in SELFDEV_SUBTOPICS for a in s["acronyms"]],
+        "feeds": [
+            feed("Хабр · Электроника", "https://habr.com/ru/rss/hubs/electronics/articles/?fl=ru", sub="chips"),
+            feed("Хабр · Робототехника", "https://habr.com/ru/rss/hubs/robot/articles/?fl=ru", sub="robots"),
+            feed("Хабр · Криптография", "https://habr.com/ru/rss/hubs/crypto/articles/?fl=ru", sub="idsec"),
+            feed("SemiAnalysis", ["https://newsletter.semianalysis.com/feed", "https://semianalysis.com/feed/"],
+                 region="en", sub="chips"),
+            feed("The Next Platform", "https://www.nextplatform.com/feed/", region="en", sub="accel"),
+            feed("ServeTheHome", "https://www.servethehome.com/feed/", region="en", sub="dc"),
+            feed("DatacenterDynamics", ["https://www.datacenterdynamics.com/en/rss/",
+                                        "https://www.datacenterdynamics.com/"], region="en", sub="dc"),
+            feed("Simon Willison", "https://simonwillison.net/atom/everything/", region="en", sub="agents"),
+            feed("Latent Space", "https://www.latent.space/feed", region="en", sub="agents"),
+            feed("The Robot Report", "https://www.therobotreport.com/feed/", region="en", sub="robots"),
+            feed("IEEE Spectrum · Robotics", "https://spectrum.ieee.org/feeds/topic/robotics.rss",
+                 region="en", sub="robots"),
+        ],
+    },
 }
 
 GENERAL_FEEDS = [
@@ -324,8 +455,17 @@ def all_feeds() -> list[dict]:
 
 
 def catalog() -> list[dict]:
-    return [
-        {"id": k, "name": t["name"], "short": t.get("short", t["name"]), "emoji": t["emoji"], "color": t["color"],
-         "default": bool(t.get("default")), "description": t.get("description", "")}
-        for k, t in TOPICS.items()
-    ]
+    out = []
+    for k, t in TOPICS.items():
+        info = {"id": k, "name": t["name"], "short": t.get("short", t["name"]), "emoji": t["emoji"],
+                "color": t["color"], "default": bool(t.get("default")), "description": t.get("description", "")}
+        if t.get("subtopics"):
+            info["subtopics"] = [{"id": s["id"], "name": s["name"], "short": s["short"], "emoji": s["emoji"]}
+                                 for s in t["subtopics"]]
+        out.append(info)
+    return out
+
+
+# Подтема по умолчанию для новостей лент с sub=... ({тема: {источник: подтема}}).
+FEED_SUBTOPIC = {key: {f["name"]: f["sub"] for f in t["feeds"] if f.get("sub")}
+                 for key, t in TOPICS.items() if t.get("subtopics")}

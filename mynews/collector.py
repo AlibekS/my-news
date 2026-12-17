@@ -29,7 +29,7 @@ import feedparser
 import httpx
 
 from . import config, db
-from .topics import REGIONS, TOPICS, all_feeds
+from .topics import FEED_SUBTOPIC, REGIONS, TOPICS, all_feeds
 
 log = logging.getLogger("mynews.collector")
 
@@ -65,6 +65,37 @@ def count_hits(patterns: list[re.Pattern], text: str) -> int:
 
 
 MATCHERS = {k: compile_matcher(t["keywords"], t.get("acronyms")) for k, t in TOPICS.items()}
+SUB_MATCHERS = {k: {s["id"]: compile_matcher(s["keywords"], s.get("acronyms")) for s in t["subtopics"]}
+                for k, t in TOPICS.items() if t.get("subtopics")}
+
+
+def subtopic_of(item: dict, topic: str) -> str | None:
+    """Подтема новости внутри темы с подтемами (None — у темы их нет или не подошла ни одна).
+
+    Сильнее совпадение в заголовке; без совпадений — подтема по умолчанию для ленты
+    (feed(..., sub=...)) у основного источника или у кого-то из «Также пишут».
+    """
+    subs = SUB_MATCHERS.get(topic)
+    if not subs:
+        return None
+    title, lead = item.get("title") or "", (item.get("summary") or "")[:400]
+    best, best_score = None, 0.0
+    for sid, pats in subs.items():
+        score = 2 * count_hits(pats, title) + 0.5 * count_hits(pats, lead)
+        if score > best_score:
+            best, best_score = sid, score
+    if best:
+        return best
+    defaults = FEED_SUBTOPIC.get(topic, {})
+    for src in [item.get("source")] + [a.get("source") for a in item.get("also") or []]:
+        if src in defaults:
+            return defaults[src]
+    return None
+
+
+def sub_limit(limit: int) -> int:
+    """Сколько новостей на одну подтему (у темы с подтемами лимит — на каждую)."""
+    return max(3, math.ceil(limit * 2 / 3))
 
 
 def classify(title: str, summary: str = "", feed: dict | None = None) -> list[str]:
@@ -458,12 +489,22 @@ def build_sections(pool: list[dict], topic_ids: list[str], custom: list[dict], r
                    for tid in topic_ids if tid in custom_by_id}
     buckets: dict[str, list] = {tid: [] for tid in topic_ids if tid in TOPICS or tid in custom_pats}
 
+    per_sub: dict[tuple[str, str | None], int] = {}
     for p in ranked:
         text = p["title"] + " " + (p.get("summary") or "")[:500]
         target = next((tid for tid, pats in custom_pats.items() if pats and count_hits(pats, text) > 0), None)
         if target is None:
             target = next((t for t in p["topics"] if t in buckets and t in TOPICS), None)
-        if target is not None and len(buckets[target]) < limit:
+        if target is None:
+            continue
+        if target in SUB_MATCHERS and target not in custom_pats:
+            # Тема с подтемами: свой лимит на каждую подтему.
+            sid = subtopic_of(p, target)
+            if per_sub.get((target, sid), 0) >= sub_limit(limit):
+                continue
+            per_sub[(target, sid)] = per_sub.get((target, sid), 0) + 1
+            buckets[target].append(dict(p, sub=sid))
+        elif len(buckets[target]) < limit:
             buckets[target].append(p)
     return [{"topic": tid, "items": buckets[tid]} for tid in topic_ids if tid in buckets]
 
@@ -507,7 +548,13 @@ def top_candidates(items: list[Item], per_topic: int) -> list[Item]:
     for region in REGIONS:
         in_region = [p for p in ranked if p.get("region") == region]
         for tid in TOPICS:
-            for p in [p for p in in_region if tid in p["topics"]][:per_topic]:
+            in_topic = [p for p in in_region if tid in p["topics"]]
+            if tid in SUB_MATCHERS:   # у темы с подтемами — верх каждой подтемы
+                by_sub: dict = {}
+                for p in in_topic:
+                    by_sub.setdefault(subtopic_of(p, tid), []).append(p)
+                in_topic = [p for group in by_sub.values() for p in group[:sub_limit(per_topic)]]
+            for p in in_topic[:None if tid in SUB_MATCHERS else per_topic]:
                 picked[id(p)] = p
     return list(picked.values())
 

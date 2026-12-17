@@ -44,6 +44,10 @@ def _dump(path: Path, data) -> None:
 def slim(item: dict) -> dict:
     out = {f: item.get(f) for f in ITEM_FIELDS}
     out["summary"] = (out["summary"] or "")[:SUMMARY_CHARS]
+    # Подтемы считает сервер: браузеру не нужно повторять ключевые слова.
+    subs = {t: collector.subtopic_of(item, t) for t in item.get("topics") or [] if t in collector.SUB_MATCHERS}
+    if subs:
+        out["subs"] = subs
     return out
 
 

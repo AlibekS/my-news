@@ -381,3 +381,77 @@ def test_static_article_ids_cover_each_topic_and_region():
     ids = static_site.article_ids(pool, per_topic=3, limit=10)
     assert set(ids) == {1, 2, 3, 9}
     assert static_site.article_ids(pool, per_topic=3, limit=2) == ids[:2]
+
+
+# --------------------------------------------------------------------------- #
+# «Саморазвитие» — тема с подтемами
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("title,sub", [
+    ("SK hynix распродала HBM4 на весь следующий год: дефицит памяти растёт", "chips"),
+    ("ASML начала поставки EUV-сканеров High-NA для 2-нм техпроцесса", "chips"),
+    ("Google показала TPU Ironwood — ответ на Blackwell от Nvidia", "accel"),
+    ("Meta переводит ИИ на собственные ASIC вместо GPU", "accel"),
+    ("Цена токена упала вдвое: экономика инференса меняется", "infer"),
+    ("Как запустить локальную нейросеть через Ollama на ноутбуке", "infer"),
+    ("Nvidia и Broadcom продвигают co-packaged optics и кремниевую фотонику", "net"),
+    ("Microsoft строит ЦОД на 2 гигаватта с жидкостным охлаждением", "dc"),
+    ("Claude Code и Codex: как ИИ-агенты меняют роль программиста", "agents"),
+    ("Cloudflare включила постквантовое шифрование ML-KEM по умолчанию", "idsec"),
+    ("Okta: атаки на учётные записи сотрудников и переход к Zero Trust", "idsec"),
+    ("Figure AI показала гуманоидного робота для склада", "robots"),
+])
+def test_selfdev_subtopics(title, sub):
+    assert "selfdev" in collector.classify(title)
+    assert collector.subtopic_of({"title": title}, "selfdev") == sub
+
+
+def test_selfdev_no_false_positives():
+    for title in ("Агентство сообщило о росте цен", "Туристы заблудились в джунглях",
+                  "Грут вернётся в новых «Стражах галактики»", "На линии метро открыли новые станции"):
+        assert "selfdev" not in collector.classify(title), title
+
+
+def test_selfdev_feed_default_subtopic():
+    it = {"title": "Обзор недели", "source": "The Robot Report"}
+    assert collector.subtopic_of(it, "selfdev") == "robots"
+    it = {"title": "Обзор недели", "source": "Кто-то", "also": [{"source": "DatacenterDynamics"}]}
+    assert collector.subtopic_of(it, "selfdev") == "dc"
+    assert collector.subtopic_of({"title": "Обзор недели"}, "selfdev") is None
+    assert collector.subtopic_of({"title": "Робот"}, "ai") is None   # у «ИИ» подтем нет
+
+
+def test_selfdev_sections_limit_per_subtopic():
+    robots = [dict(item(f"https://a.ru/r{i}", f"Новый робот номер {i}", topics=["selfdev"], age_h=i), id=i)
+              for i in range(1, 15)]
+    chips = [dict(item("https://a.ru/c1", "Дефицит памяти HBM", topics=collector.classify("Дефицит памяти HBM")), id=100),
+             dict(item("https://a.ru/c2", "Новая видеокарта Radeon", topics=collector.classify("Новая видеокарта Radeon")), id=101)]
+    secs = collector.build_sections(robots + chips, ["selfdev"], [], "ru", limit=9)
+    got = secs[0]["items"]
+    by_sub = {}
+    for p in got:
+        by_sub.setdefault(p["sub"], []).append(p["id"])
+    assert len(by_sub["robots"]) == collector.sub_limit(9) == 6
+    assert by_sub["robots"] == [1, 2, 3, 4, 5, 6]     # самые свежие
+    assert by_sub["chips"] == [100]                    # роботы не вытеснили другие направления
+    assert 101 not in [p["id"] for p in got]           # обычная видеокарта — не roadmap
+    # Обе темы включены: каждая новость — туда, где совпадение сильнее
+    secs = collector.build_sections(robots + chips, ["hardware", "selfdev"], [], "ru")
+    assert [p["id"] for p in secs[0]["items"]] == [101]
+    assert 100 in [p["id"] for p in secs[1]["items"]]
+
+
+def test_selfdev_in_catalog_and_static_export(tmp_path):
+    import json
+
+    from mynews import static_site, topics
+
+    cat = {t["id"]: t for t in topics.catalog()}
+    assert [s["id"] for s in cat["selfdev"]["subtopics"]] == [
+        "chips", "accel", "infer", "net", "dc", "agents", "idsec", "robots"]
+    assert not cat["selfdev"]["default"] and "subtopics" not in cat["ai"]
+    pool = [dict(item("https://a.ru/1", "Гуманоидный робот научился готовить", topics=["selfdev"]), id=1),
+            dict(item("https://a.ru/2", "Нейросеть рисует", topics=["ai"]), id=2)]
+    static_site.write_site(tmp_path / "s", pool, {}, NOW, {"checked_at": NOW, "feeds": []})
+    ru = json.loads((tmp_path / "s" / "data" / "news-ru.json").read_text(encoding="utf-8"))
+    by_id = {i["id"]: i for i in ru["items"]}
+    assert by_id[1]["subs"] == {"selfdev": "robots"} and "subs" not in by_id[2]
