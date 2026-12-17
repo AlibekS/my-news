@@ -761,3 +761,15 @@ def test_same_link_from_two_feeds_keeps_longest_summary():
     for order in ([long, short], [short, long]):
         out = collector.merge_pool([dict(x) for x in order], [])
         assert len(out) == 1 and out[0]["summary"] == long["summary"]
+
+
+def test_dedup_takes_longer_summary_from_same_site_only():
+    hw = item("https://3dnews.ru/1152704/bolee-50-mln", "Более 50 млн новых смартфонов получат бывшую память в 2027 году",
+              topics=["hardware"], source="3DNews · Железо", summary="Лид.", weight=1.0)
+    main = item("https://3dnews.ru/1152704", "Более 50 млн новых смартфонов получат бывшую память в 2027 году",
+                topics=["hardware"], source="3DNews", summary="Лид. И ещё два абзаца подробностей. " * 8)
+    other = item("https://shazoo.ru/x", "Более 50 млн новых смартфонов получат бывшую память в 2027 году",
+                 topics=["hardware"], source="Shazoo", summary="Совсем другой, очень длинный текст Shazoo. " * 20)
+    out = collector.deduplicate([hw, main, other])
+    assert len(out) == 1 and out[0]["source"] == "3DNews · Железо"
+    assert out[0]["summary"] == main["summary"]      # не текст другого издания
